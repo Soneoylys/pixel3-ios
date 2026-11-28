@@ -19,7 +19,7 @@ boot test. These are plans, not results: the tracker and LOG.md record only what
 | GPS | after QMI | modem GNSS over QMI LOC | 2-4 days |
 | Suspend / battery | hard | every subsystem must vote down so the AOP sleeps (floor 200 mA vs 176 mA recovery) | days-week |
 | Calls, hotspot | hard | need mic + ADSP voice; data + AP mode | weeks |
-| Passcode | works (`bluepasscode=1`) | 0246: set, lock at display off, keypad, unlock (passcode7). 0253 (built, untested: Settings' keypad drops scripted taps, mem10-11): kept across reboots in keybagd's systembag.kb. Left: default on | 0.5 day |
+| Passcode | works (`bluepasscode=1`) | 0246: set, lock at display off, keypad, unlock (passcode7). 0253 + 0254 (`bluepasscode=2`): saved in keybagd's systembag.kb, restored at boot, phone starts locked, lock-screen unlock works (mem14). Left: default on; Settings' set path (keypad drops scripted taps) | 0.5 day |
 | Face ID, Apple Pay, NFC, USB host | not worth it | no Secure Enclave / TrueDepth | - |
 
 Also: memory pressure is normal with Camera open since 0248 (XNU 3.3 GiB, was 2.2 GiB; warning before), but

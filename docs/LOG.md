@@ -1574,7 +1574,18 @@ Launch copies: MetalHello's 8 drawables at launch are all created in one 5 s win
   Anyway", so the entered code is not known. The 0253 test needs a reliable way to set the passcode first (a
   slower tap helper or a direct `MKBKeyBagChangeSystemSecret` tool).
 
-Next: set the passcode reliably and test 0253 across a reboot; the black grid on a new library; rear focus.
+- mem12 (launchd plist now keeps com.apple.mobile.keybagd; mem10/11's plist dropped it, so Settings' change
+  request never reached the kernel): `kbpass set 1234` (tools/bluerun/kbpass.c, MKBKeyBagChangeSystemSecret) ->
+  sel 15 ok, save bag v2 (passcode set), systembag.kb written (144 bytes).
+- mem13: systembag.kb still there after the reboot, lock state 3 (no passcode). The pulled ring shows MKB_INIT
+  calling only get system (14), twice: the stand-in answered a handle from boot, so keybagd took the bag as
+  loaded and never read the file. The 128 KiB msgbuf on the phone had already wrapped (tools/bluerun/kmsg).
+- 0254: with `bluepasscode=2`, get system returns not found until load bag (6) or set system (5); create bag (2)
+  answers a handle for a phone with no file. mem14 (kernel 5b62c58f7db9): boots to "Enter Passcode", lock state
+  1; `kbpass unlock 1111` -> wrong (1 failed); 1234 typed on the lock screen's keyboard -> SpringBoard sel 9 ok,
+  home screen. `kbpass clear 1234` -> state 3.
+
+Next: the black grid on a new library; rear focus; Settings' passcode set path.
 
 **Video decode (vtdec, `tools/camera/vtdec`, mem9).** 10 s ffmpeg test clips through `VTDecompressionSession`
 (AVAssetReader samples, NV12 IOSurface output). Both codecs decode; the session reports no hardware decoder
