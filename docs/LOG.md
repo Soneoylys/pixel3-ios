@@ -1513,9 +1513,21 @@ Launch copies: MetalHello's 8 drawables at launch are all created in one 5 s win
 - mem3 and mem5 sessions both ended at a USB bus reset: the phone re-enumerates, but the Mac's USB Ethernet
   interface stays inactive and bluesh gets no answer until the 180 s link watchdog. The gadget probably does not
   send the link-up notification again after a reset.
+- Cause (mem6, third time): after the reset the Mac configures the device and sets the data interface, then sends
+  CLEAR_FEATURE(HALT) on 0x82 (the interrupt endpoint) 829 times; the gadget's TX stays `busy 1`. On reset only
+  the address was cleared: `configured` stayed true, so SET_CONFIGURATION returned at once and no endpoint was set
+  up again. The TX transfer in flight never completed and NETWORK_CONNECTION went to an unconfigured endpoint.
+  0251 ends and disables the data endpoints on reset/disconnect (ENDTRANSFER with ForceRM, CLEARSTALL, DALEPENA)
+  and clears configured/tx_busy/alt, as Linux dwc3 does. Not yet verified across a reset.
+- Full-size photo view (mem6): first the thumbnail scaled up, then after ~20 s a mosaic: 180 px tiles, many
+  from other images (the earlier screenshot photo, the second photo), with green/magenta strips. So the large
+  image loads; its tiles read the wrong memory. BlueMetal's counters for Photos: 657 of 660 textures over
+  planar (YUV) IOSurfaces. Two tools to see each one: the plugin reads `/usr/local/etc/bluemetal.env`
+  (`NAME VAR=VAL`, for processes boot-args cannot reach) and am-0011 turns the frontend's texture-log on with
+  `NATIVE_METAL_TEXTURE_LOG=1` (plus `SHENG_LOG_GPU=1`).
 
-Next: thumbnails for the older assets (assetsd's rebuild takes the HEIC's embedded thumbnail, which ours lack);
-the USB link after a bus reset; the kernel to program NC_MODE_CNTL as Linux and answer 15; Camera's
+Next: the full-size view's tiles; thumbnails for the older assets (assetsd's rebuild takes the HEIC's embedded
+thumbnail, which ours lack); the kernel to program NC_MODE_CNTL as Linux and answer 15; Camera's
 thumbnail; rear focus.
 
 **Thermals (0235, `bluethermal=1`, 2026-11-26).** thermalmonitord (D22AP-Info.plist) finds its sensors as
