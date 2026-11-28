@@ -1,0 +1,71 @@
+diff -urN a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+--- a/iokit/Kernel/arm/SweetSurface.cpp	2026-11-29 00:55:51
++++ b/iokit/Kernel/arm/SweetSurface.cpp	2026-11-29 00:56:01
+@@ -174,7 +174,9 @@
+  * +0x18 of the shared state page, no call. The display holds a use on the
+  * buffer it shows until the flip replacing it latches, so CoreAnimation does
+  * not draw into a buffer that is still being fetched (it takes another one).
+- * Client use-count traps stay ignored.
++ * 0252: the client traps count too (IOSurfaceIncrement/DecrementUseCount). BlueMetal counts every surface a command
++ * buffer uses from commit to completion, as Apple's driver does, so pools (CMPhoto's, CVPixelBufferPool) do not hand
++ * out a surface the GPU has yet to read: Photos decoded every full-size tile into one pooled surface and drew a mosaic.
+  */
+ #define SWEET_SURFACE_STATE_USE         0x18
+ 
+@@ -552,6 +554,7 @@
+ 	IOExternalTrap *getTargetAndTrapForIndex(IOService **targetP, UInt32 index) APPLE_KEXT_OVERRIDE;
+ 
+ 	IOReturn trapUseCount(void *id, void *category, void *, void *, void *, void *);
++	IOReturn trapUseCountDown(void *id, void *category, void *, void *, void *, void *);
+ 	IOReturn trapLock(void *id, void *options, void *seedOut, void *, void *, void *);
+ 	IOReturn trapUnlock(void *id, void *options, void *seedOut, void *, void *, void *);
+ 	IOReturn trapRelease(void *id, void *, void *, void *, void *, void *);
+@@ -1087,13 +1090,38 @@
+ 	}
+ }
+ 
++static SweetSurface *sweet_surface_held(IOLock *lock, OSArray *refs, uint32_t id);	/* 0252 */
++
+ IOReturn
+-IOSurfaceRootUserClient::trapUseCount(__unused void *id, __unused void *category,
++IOSurfaceRootUserClient::trapUseCount(void *id, __unused void *category,
+     void *, void *, void *, void *)
+ {
++	SweetSurface *s = sweet_surface_held(fLock, fRefs, (uint32_t)(uintptr_t)id);
++	if (s == NULL) {
++		return kIOReturnNotFound;
++	}
++	sweet_surface_display_use(s, 1);
++	s->release();
+ 	return kIOReturnSuccess;
+ }
+ 
++IOReturn
++IOSurfaceRootUserClient::trapUseCountDown(void *id, __unused void *category,
++    void *, void *, void *, void *)
++{
++	SweetSurface *s = sweet_surface_held(fLock, fRefs, (uint32_t)(uintptr_t)id);
++	if (s == NULL) {
++		return kIOReturnNotFound;
++	}
++	volatile SInt64 *use = (volatile SInt64 *)((uint8_t *)s->state->getBytesNoCopy() + SWEET_SURFACE_STATE_USE);
++	SInt64 old;
++	do {
++		old = *use;
++	} while (old > 0 && !OSCompareAndSwap64((UInt64)old, (UInt64)(old - 1), (volatile UInt64 *)use));
++	s->release();
++	return kIOReturnSuccess;
++}
++
+ static IOReturn
+ sweet_surface_seed_out(SweetSurface *s, void *seedOut, bool bump)
+ {
+@@ -1182,7 +1210,7 @@
+ 
+ static IOExternalTrap sweet_surface_traps[] = {
+ 	[kSweetSurfaceTrapIncrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUseCount },
+-	[kSweetSurfaceTrapDecrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUseCount },
++	[kSweetSurfaceTrapDecrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUseCountDown },	/* 0252 */
+ 	[kSweetSurfaceTrapLock]          = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapLock },
+ 	[kSweetSurfaceTrapUnlock]        = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUnlock },
+ 	[kSweetSurfaceTrapRelease]       = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapRelease },

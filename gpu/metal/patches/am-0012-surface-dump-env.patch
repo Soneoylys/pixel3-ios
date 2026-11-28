@@ -1,0 +1,31 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -2227,15 +2227,25 @@
+  static std::atomic<int> left{0};
+  static std::mutex lock;
+  static NSMutableSet *written;
++ // pixel3-ios: NATIVE_METAL_DUMP_COMMITS=N dumps N commits from the process's start (a sandboxed app cannot see the trigger file);
++ // the directory is logged once.
++ static const int fromEnv=getenv("NATIVE_METAL_DUMP_COMMITS")?atoi(getenv("NATIVE_METAL_DUMP_COMMITS")):0;
++ static std::atomic<bool> envStarted{false};
+  struct stat trigger;
+- if(stat("/private/var/ngpu/debug/dump-now",&trigger)!=0)return;
+- const int64_t stamp=(int64_t)trigger.st_mtimespec.tv_sec*1000000000+trigger.st_mtimespec.tv_nsec;
+- if(seen.exchange(stamp)!=stamp)left=30;
++ if(fromEnv>0) {
++  if(!envStarted.exchange(true))left=fromEnv;
++ } else {
++  if(stat("/private/var/ngpu/debug/dump-now",&trigger)!=0)return;
++  const int64_t stamp=(int64_t)trigger.st_mtimespec.tv_sec*1000000000+trigger.st_mtimespec.tv_nsec;
++  if(seen.exchange(stamp)!=stamp)left=30;
++ }
+  if(left<=0)return;
+  left--;
+  std::lock_guard<std::mutex> guard(lock);
+  if(!written)written=[NSMutableSet new];
+  NSString *directory=[NSTemporaryDirectory() stringByAppendingPathComponent:@"surf"];
++ static std::atomic<bool> told{false};
++ if(!told.exchange(true))NBLOG(@"native-metal: surface dump into %@",directory);
+  [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
+  FILE *manifest=fopen([directory stringByAppendingPathComponent:@"manifest.txt"].fileSystemRepresentation,"a");
+  if(manifest)fprintf(manifest,"commit %d: %lu textures\n",30-left.load(),(unsigned long)owners.count);

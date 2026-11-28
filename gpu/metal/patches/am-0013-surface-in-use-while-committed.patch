@@ -1,0 +1,35 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -2292,6 +2292,7 @@
+  uint32_t createCpu,createTid,commitCpu,commitTid;
+  BOOL earlyEligible;   // made by the render server's thread: its completed handlers may run at submission (see fireEarly)
+  std::vector<WatchedSource> watched;
++ std::vector<IOSurfaceRef> inUse;   // pixel3-ios am-0013: surfaces counted in use from commit to completion
+ }
+ @property(nonatomic) NmbCommandBuffer *handle;
+ @property(nonatomic,strong) NBQueue *queue;
+@@ -3919,6 +3920,8 @@
+  // Actual GPU completion (or a local refusal that never submitted) is the
+  // release point. A retained completed command must not pin every old frame.
+  frontStage(traceNumber,self.commitIndex,10);
++ for(IOSurfaceRef surface : inUse){IOSurfaceDecrementUseCount(surface);CFRelease(surface);}
++ inUse.clear();
+  [_surfaces removeAllObjects];[self disown];
+  self.wallpaperOutput=nil;
+  @synchronized(gInFlight){[gInFlight removeObject:self];}
+@@ -3979,6 +3982,15 @@
+  }
+  dispatch_group_enter(_handlers);
+  dispatch_group_enter(_schedulingHandlers);
++ // pixel3-ios: every surface this command buffer reads or writes is in use until it completes, as with Apple's driver
++ // (IOSurfaceIsInUse). Pools (CVPixelBufferPool, CMPhoto's) reuse a surface only when it is not: Photos decoded every
++ // full-size tile of a photo and its neighbours into one pooled 512x512 surface (id 466, 1089 uses, mem7) and drew a mosaic
++ // of whatever tile was there when the GPU read it. Only the render server counted, and only for a texture's lifetime.
++ for(NBTexture *texture in _surfaces) {
++  IOSurfaceRef surface=texture.surface;
++  if(!surface || std::find(inUse.begin(),inUse.end(),surface)!=inUse.end())continue;
++  CFRetain(surface);IOSurfaceIncrementUseCount(surface);inUse.push_back(surface);
++ }
+  @synchronized(gInFlight){[gInFlight addObject:self];}
+  frontStage(traceNumber,self.commitIndex,2);
+  ENCODE([self submit]);

@@ -5,7 +5,8 @@
  *
  * OPTS letters change the thumbnail call: h kCGImageSourceUseHardwareAcceleratedDecode, a FromImageIfAbsent instead
  * of FromImageAlways (an embedded thumbnail first), z MaxPixelSize 0. "haz" is assetsd's import call (mem3 os_log:
- * "Failed to generate small thumbnail ... public.heic").
+ * "Failed to generate small thumbnail ... public.heic"). w writes the full image to /private/var/tmp/heicdec.jpg, to
+ * look at its content (Photos' full-size view showed a mosaic of tiles, mem6/mem7).
  *
  * Through ImageIO: the image's type and size, then a thumbnail (CGImageSourceCreateThumbnailAtIndex, MAXPIXELS
  * default 256, from the full image) and the full image, each with its time and the mean of its pixels (0 for
@@ -52,7 +53,7 @@ main(int argc, char **argv)
 {
 	@autoreleasepool {
 		if (argc < 2) {
-			fprintf(stderr, "usage: heicdec FILE [MAXPIXELS [OPTS: h a z]]\n");
+			fprintf(stderr, "usage: heicdec FILE [MAXPIXELS [OPTS: h a z w]]\n");
 			return 2;
 		}
 		int maxpx = argc > 2 ? atoi(argv[2]) : 256;
@@ -96,6 +97,15 @@ main(int argc, char **argv)
 			double m = mean_of(full);	/* (decoding is lazy: the draw decodes) */
 			printf("full: %zux%zu decoded and drawn in %.1f ms, mean %.1f\n", CGImageGetWidth(full),
 			    CGImageGetHeight(full), ms_since(t0), m);
+			if (strchr(opts, 'w')) {
+				NSURL *out = [NSURL fileURLWithPath:@"/private/var/tmp/heicdec.jpg"];
+				CGImageDestinationRef d = CGImageDestinationCreateWithURL((__bridge CFURLRef)out, CFSTR("public.jpeg"), 1, NULL);
+				if (d) {
+					CGImageDestinationAddImage(d, full, (__bridge CFDictionaryRef)@{ (id)kCGImageDestinationLossyCompressionQuality: @0.8 });
+					printf("full: written %s\n", CGImageDestinationFinalize(d) ? out.path.UTF8String : "FAILED");
+					CFRelease(d);
+				}
+			}
 			CGImageRelease(full);
 		} else {
 			printf("full: failed after %.1f ms\n", ms_since(t0));

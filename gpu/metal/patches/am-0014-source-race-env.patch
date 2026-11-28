@@ -1,0 +1,13 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -2209,7 +2209,9 @@
+ // samples (a texture over an IOSurface or over a no-copy buffer, at most 1 MiB of rows) is hashed at commit and again at completion.
+ // One that changed in between was rewritten by its client while the GPU could read it, which puts two frames' rows into one frame
+ // (garbled labels, the status bar clock). Logged "native-metal: source-race ...", the first 50 of each kind and every 500th.
+-static const bool gWatchSources=isRenderServer() && access("/private/var/ngpu/debug/source-race",F_OK)==0;
++// pixel3-ios: NATIVE_METAL_SOURCE_RACE=1 watches in any process (Photos' pooled tile surface, mem7).
++static const bool gWatchSources=(isRenderServer() && access("/private/var/ngpu/debug/source-race",F_OK)==0) ||
++                                 getenv("NATIVE_METAL_SOURCE_RACE")!=nullptr;
+ struct WatchedSource {const uint8_t *bytes;size_t length;uint64_t hash;bool surface;uint32_t width,height,row;};
+ static std::atomic<uint64_t> gSourcesWatched[2],gSourcesRaced[2];
+ static uint64_t hashSource(const uint8_t *bytes,size_t length) {
