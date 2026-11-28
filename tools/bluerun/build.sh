@@ -27,7 +27,7 @@ sign() {
 	fi
 	codesign -d -v "$1" 2>&1 | grep -E '^(Format|CodeDirectory|Signature)' | tr '\n' ' '; echo
 }
-for src in bluerun.c hello.c bluerm.c ${extra[@]+"${extra[@]}"}; do
+for src in bluerun.c hello.c bluerm.c kmsg.c ${extra[@]+"${extra[@]}"}; do
 	name=$(basename "$src" .c)
 	"${cc[@]}" -o "out/$name" "$src"
 	sign "out/$name"
