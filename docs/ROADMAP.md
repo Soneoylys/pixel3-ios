@@ -14,12 +14,12 @@ boot test. These are plans, not results: the tracker and LOG.md record only what
 | Sensors / CoreMotion | heaviest | iOS side known (0135 HID usages); hardware behind the SLPI: boot it (0186 loader), FastRPC sensor registry (never write persist), QMI sensor client | ~1 week |
 | Auto-brightness | after sensors | ALS over the same SLPI stream to HID (0xff00/4) | +0.5 day |
 | Microphone | hard-ish | SLIMbus NGD + WCD934x + AFE TX port, input stream in the audio HAL | 3-5 days |
-| Video decode | check first | iOS ships `H264SW.videocodec`; write a decode test like VTHello | 0.5 day |
+| Video decode | works (software) | `tools/camera/vtdec` (mem9): VTDecompressionSession, software decoders, async: H.264 720p 110 fps, 1080p 51 fps; HEVC 1080p 65 fps (sync: 17 / 11 / 35). Left: playback in apps (AVPlayer) | - |
 | Video encode | software realistic | OpenH264 as a VideoToolbox encoder; Venus driver 1-2 weeks | 1-2 days |
 | GPS | after QMI | modem GNSS over QMI LOC | 2-4 days |
 | Suspend / battery | hard | every subsystem must vote down so the AOP sleeps (floor 200 mA vs 176 mA recovery) | days-week |
 | Calls, hotspot | hard | need mic + ADSP voice; data + AP mode | weeks |
-| Passcode | works (`bluepasscode=1`) | 0246: set, lock at display off, keypad, unlock (passcode7). Left: keep it across reboots (keybag on disk), default on | 0.5 day |
+| Passcode | works (`bluepasscode=1`) | 0246: set, lock at display off, keypad, unlock (passcode7). 0253 (built, untested): kept across reboots in keybagd's systembag.kb. Left: default on | 0.5 day |
 | Face ID, Apple Pay, NFC, USB host | not worth it | no Secure Enclave / TrueDepth | - |
 
 Also: memory pressure is normal with Camera open since 0248 (XNU 3.3 GiB, was 2.2 GiB; warning before), but

@@ -1,0 +1,98 @@
+Keep the passcode across reboots: the saved system bag (keybagd writes it to
+/private/var/keybags/systembag.kb) carries whether a passcode is set and its salt and salted SHA-256 (v2);
+load bag (6) restores them and starts locked. v1 bags (0246) load as before.
+diff -urN a/iokit/Kernel/arm/SweetKeyStore.cpp b/iokit/Kernel/arm/SweetKeyStore.cpp
+--- a/iokit/Kernel/arm/SweetKeyStore.cpp	2026-11-29 08:50:47
++++ b/iokit/Kernel/arm/SweetKeyStore.cpp	2026-11-29 08:50:47
+@@ -68,8 +68,21 @@
+  * has one bag, so the temporary handle is only a token.
+  */
+ #define SWEET_AKS_TEMP_HANDLE   1
+-/* What a saved bag holds: a marker; the passcode itself stays in kernel memory (lost at reboot). */
++/*
++ * What a saved bag holds (keybagd writes it into /private/var/keybags/systembag.kb and loads it at boot):
++ * v1 (0246) a marker only; v2 (0253) the marker, whether a passcode is set, and its salt and salted
++ * SHA-256, so the passcode survives a reboot. Not a security boundary: a short passcode's hash is easy
++ * to brute-force from the file, as it was from kernel memory.
++ */
+ static const uint8_t sweet_aks_bag_magic[16] = { 'P', 'X', '3', 'B', 'A', 'G', '1', 0 };
++static const uint8_t sweet_aks_bag_magic2[8] = { 'P', 'X', '3', 'B', 'A', 'G', '2', 0 };
++struct sweet_aks_bag2 {
++	uint8_t         magic[8];
++	uint32_t        has_pin;
++	uint32_t        reserved;
++	uint8_t         salt[16];
++	uint8_t         digest[32];
++};
+ 
+ /*
+  * aks lock state bits (aks_get_lock_state): bit 2 is "unlocked since boot"
+@@ -533,22 +546,63 @@
+ 		args->scalarOutputCount = 0;
+ 		ret = sweet_pc.on ? kIOReturnSuccess : kIOReturnUnsupported;
+ 		break;
+-	case kAKSSaveBag:
++	case kAKSSaveBag: {
+ 		args->scalarOutputCount = 0;
+-		ret = sweet_pc.on ? sweet_aks_struct_out(args, sweet_aks_bag_magic, sizeof(sweet_aks_bag_magic)) :
+-		    kIOReturnUnsupported;
++		if (!sweet_pc.on) {
++			ret = kIOReturnUnsupported;
++			break;
++		}
++		struct sweet_aks_bag2 bag;
++		bzero(&bag, sizeof(bag));
++		memcpy(bag.magic, sweet_aks_bag_magic2, sizeof(bag.magic));
++		IOLockLock(sweet_pc.lock);
++		bag.has_pin = sweet_pc.has_pin;
++		memcpy(bag.salt, sweet_pc.salt, sizeof(bag.salt));
++		memcpy(bag.digest, sweet_pc.digest, sizeof(bag.digest));
++		IOLockUnlock(sweet_pc.lock);
++		ret = sweet_aks_struct_out(args, (const uint8_t *)&bag, sizeof(bag));
++		IOLog("SWEET AKS: save bag (v2, passcode %s): 0x%x\n", bag.has_pin ? "set" : "none", ret);
++		bzero(&bag, sizeof(bag));
+ 		break;
+-	case kAKSLoadBag:
+-		/* A bag saved by the stand-in (systembag.kb from an earlier bluepasscode=1 boot): the system bag. */
++	}
++	case kAKSLoadBag: {
++		/*
++		 * A bag saved by the stand-in (systembag.kb from an earlier bluepasscode=1 boot): the system bag.
++		 * v2 brings the passcode back; the device starts locked, as after a real reboot.
++		 */
+ 		if (!sweet_pc.on) {
+ 			ret = kIOReturnUnsupported;
+ 			break;
+ 		}
++		struct sweet_aks_bag2 bag;
++		bzero(&bag, sizeof(bag));
++		uint32_t n = sweet_aks_struct_in(args, (uint8_t *)&bag, sizeof(bag));
++		bool v2 = n == sizeof(bag) && memcmp(bag.magic, sweet_aks_bag_magic2, sizeof(bag.magic)) == 0;
++		bool restored = false;
++		if (v2) {
++			IOLockLock(sweet_pc.lock);
++			if (!sweet_pc.has_pin && bag.has_pin) {
++				memcpy(sweet_pc.salt, bag.salt, sizeof(sweet_pc.salt));
++				memcpy(sweet_pc.digest, bag.digest, sizeof(sweet_pc.digest));
++				sweet_pc.has_pin = true;
++				sweet_pc.locked = true;
++				sweet_pc.failed = 0;
++				restored = true;
++			}
++			IOLockUnlock(sweet_pc.lock);
++		}
++		bzero(&bag, sizeof(bag));
++		IOLog("SWEET AKS: load bag (%u bytes, %s)%s\n", n, v2 ? "v2" : "v1 or other",
++		    restored ? ": passcode restored, locked" : "");
++		if (restored) {
++			sweet_aks_status_changed();
++		}
+ 		for (uint32_t i = 0; i < out_scalars; i++) {
+ 			args->scalarOutput[i] = SWEET_AKS_SYSTEM_HANDLE;
+ 		}
+ 		args->scalarOutputCount = out_scalars;
+ 		break;
++	}
+ 	case kAKSGetSystem:
+ 		if (out_scalars < 1) {
+ 			ret = kIOReturnBadArgument;

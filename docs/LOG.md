@@ -1537,9 +1537,31 @@ Launch copies: MetalHello's 8 drawables at launch are all created in one 5 s win
   photo at full resolution (checked on the phone, not committed: it is a personal photo). Left: a thin band along
   one edge with wrong chroma (likely the 448-wide edge tiles), and the scrubber's cells for older assets.
 
-Next: the full-size view's edge band; thumbnails for the older assets (assetsd's rebuild takes the HEIC's embedded
-thumbnail, which ours lack); the kernel to program NC_MODE_CNTL as Linux and answer 15; Camera's
+- mem9 (same kernel and frontend): old test photos deleted (`tools/bluerun/bluerm`: DCIM/100APPLE, Photos.sqlite,
+  Journals, Thumbnails, Caches; assetsd made a new library). Two new photos: Camera's own thumbnail updates, Albums >
+  Recents shows them, full-size view sharp. The green band remains at the same place (display top = stored left
+  edge, ~110 of 4032 px) in both, and in the scrubber cell of one. Not the file (`heicdec ... w`: clean), not the
+  512x512 tile surfaces (dumped, clean), not the YCbCr plane path (`NATIVE_METAL_YCBCR_PLANES=0`: same band).
+  Output surfaces are dumped at commit, before the GPU writes them (all zero), so the dump cannot show it yet.
+- New: the Library tab and the Recents grid draw black on the new library (cells there: a tap opens the photo).
+- GPU memory: peak 762 MiB WC pages (mem7/8: ~530), with 1080p decodes and repeated Photos launches; no jetsam.
+
+Next: dump surfaces at completion (am-0012) to find the band; the black grid on a new library; Camera's
 thumbnail; rear focus.
+
+**Video decode (vtdec, `tools/camera/vtdec`, mem9).** 10 s ffmpeg test clips through `VTDecompressionSession`
+(AVAssetReader samples, NV12 IOSurface output). Both codecs decode; the session reports no hardware decoder
+(`UsingHardwareAcceleratedVideoDecoder`: -12900, not supported). Synchronous: H.264 1080p 10.8 fps, 720p 17.2 fps,
+HEVC 1080p 35.1 fps. With `kVTDecodeFrame_EnableAsynchronousDecompression`: H.264 720p 110 fps, 1080p 51 fps, HEVC
+1080p 65 fps. Playback at 30 fps is in reach without the Venus decoder.
+
+**Bluetooth (mem9).** bluetoothd is not running in the blueapps launchd set (it crash-looped without hardware,
+see above); the WCN3990 needs the UART/HCI side in the kernel first. Nothing to probe from userland yet.
+
+**Passcode across reboots (0253, built (kernel d143f5ff4750), not tested).** The saved system bag (keybagd writes it to
+/private/var/keybags/systembag.kb) is now v2: magic, has-passcode, salt, salted SHA-256. Load bag (6) restores it and
+starts locked. Not a security boundary (a 4-digit hash falls to brute force from the file). Test: set a passcode on
+one `bluepasscode=1` boot, then check the lock screen asks for it on the next.
 
 **Thermals (0235, `bluethermal=1`, 2026-11-26).** thermalmonitord (D22AP-Info.plist) finds its sensors as
 HID services (usage pairs (0xFF00, 5), (0xFF08, 1), (0x20, 0x31)) by Product = matchName and reads them
