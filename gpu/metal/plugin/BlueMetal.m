@@ -11,6 +11,8 @@
 //   - then /usr/local/etc/bluemetal.procs, a name (getprogname) a line: NAME opts in, -NAME refuses;
 //   - else apps: the executable of an .app bundle under /Applications or an installed app's container (not its
 //     extensions), and WebKit's GPU process. System daemons (backboardd composites on GL) stay off unless named.
+// /usr/local/etc/bluemetal.env: "NAME VAR=VAL" a line (NAME a getprogname, * for every process) sets VAR before the
+// device opens, for knobs a process cannot be given by boot-args (sweetenv is near the 607-byte limit).
 // BLUE_METAL_LOG=1 logs (stderr, os_log and kern.bluesay) each new problem the frontend records, and every 5 s its status and texture
 // counters when they changed.
 // An opted-in process gets the native Metal frontend (UniXNU's AdrenoMetal over the metal2vulkan runtime on Turnip),
@@ -32,6 +34,7 @@
 #define FRONTEND "/usr/lib/bluemetal.dylib"
 #define TURNIP "/usr/lib/bluevk.dylib"
 #define PROCS "/usr/local/etc/bluemetal.procs"
+#define ENVS "/usr/local/etc/bluemetal.env"
 
 extern int IORegistryEntryGetRegistryEntryID(unsigned entry, uint64_t *id);
 
@@ -50,6 +53,29 @@ is_app(void)
 		if (strncmp(path, roots[i], strlen(roots[i])) == 0)
 			return 1;
 	return 0;
+}
+
+static void
+env_file(void)
+{
+	FILE *f = fopen(ENVS, "r");
+	if (!f)
+		return;
+	const char *me = getprogname();
+	char line[512];
+	while (fgets(line, sizeof line, f)) {
+		line[strcspn(line, "\r\n")] = 0;
+		char *sp = strchr(line, ' '), *eq;
+		if (line[0] == '#' || !sp)
+			continue;
+		*sp = 0;
+		char *var = sp + 1;
+		if ((strcmp(line, me) && strcmp(line, "*")) || !(eq = strchr(var, '=')))
+			continue;
+		*eq = 0;
+		setenv(var, eq + 1, 1);
+	}
+	fclose(f);
 }
 
 static int
@@ -160,6 +186,7 @@ start_log(void *lib)
 
 - (id)initWithAcceleratorPort:(unsigned)port
 {
+	env_file();
 	if (!opted_in())
 		return nil;
 	void *lib = dlopen(FRONTEND, RTLD_NOW | RTLD_LOCAL);

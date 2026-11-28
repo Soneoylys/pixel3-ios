@@ -1,0 +1,13 @@
+--- a/NativeBridgeMetalFrontend.mm	2026-11-28 23:14:22
++++ b/NativeBridgeMetalFrontend.mm	2026-11-28 23:14:22
+@@ -613,7 +613,9 @@
+ // Diagnostic, render server only, while /private/var/ngpu/debug/texture-log exists when it starts: every texture made over an
+ // IOSurface or a no-copy buffer is logged "native-metal: texture-log ..." with the surface's own size, rows, format and planes
+ // next to the texture's, to tell which memory and which shape a garbled layer was drawn from.
+-static const bool gLogTextures=isRenderServer() && access("/private/var/ngpu/debug/texture-log",F_OK)==0;
++// pixel3-ios: NATIVE_METAL_TEXTURE_LOG=1 turns it on in any process (Photos' tiles).
++static const bool gLogTextures=(isRenderServer() && access("/private/var/ngpu/debug/texture-log",F_OK)==0) ||
++                                getenv("NATIVE_METAL_TEXTURE_LOG")!=nullptr;
+ static std::atomic<uint64_t> gTexturesLogged;
+ // The first 2000 texture-log lines, then every 100th: the uploads run every frame.
+ static bool textureLogTurn() {const uint64_t n=++gTexturesLogged;return n<=2000 || n%100==0;}
