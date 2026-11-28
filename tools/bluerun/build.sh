@@ -41,6 +41,9 @@ ENTITLEMENTS=apptest.ent sign out/apptest
 xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -O2 -Wall -fobjc-arc \
 	-framework Foundation -framework MobileCoreServices -o out/openurl openurl.m
 ENTITLEMENTS=apptest.ent sign out/openurl
+# kbpass: set or check the passcode through MobileKeyBag (tools/bluerun/kbpass.c)
+xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -O2 -Wall -framework CoreFoundation -o out/kbpass kbpass.c
+ENTITLEMENTS=kbpass.ent sign out/kbpass
 # blf.dylib: a daemon's os_log on the kernel console (tools/bluerun/blf.c)
 xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -O2 -Wall -Wextra -dynamiclib -install_name /usr/lib/blf.dylib \
 	-o out/blf.dylib blf.c
