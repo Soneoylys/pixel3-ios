@@ -5,7 +5,7 @@ boot test. These are plans, not results: the tracker and LOG.md record only what
 
 | Area | Feasibility | Route | Effort |
 |---|---|---|---|
-| Camera | in progress | `/dev/blueline-camera` (0233) streams 30 fps; sensor frames reach apps (cam35); stock Camera app shows a live preview (cam40, 0247) and saves 4032x3024 HEIC photos (cam41: software HEVC encoder registered, single-frame stills); Photos lists them with a correct key image (highest bank bit 14, cam45); the viewfinder moves (surface seed bumped after GPU writes, am-0010; it looped 8 frames before). live with the real sensor (mem1). Next: grid thumbnails, focus, video encode | hours |
+| Camera | in progress | `/dev/blueline-camera` (0233) streams 30 fps; sensor frames reach apps (cam35); stock Camera app shows a live preview (cam40, 0247) and saves 4032x3024 HEIC photos (cam41: software HEVC encoder registered, single-frame stills); Photos lists them with a correct key image (highest bank bit 14, cam45); the viewfinder moves (surface seed bumped after GPU writes, am-0010; it looped 8 frames before). live with the real sensor (mem1); Photos' full-size view sharp (mem8) with correct colour to the edges (0994 plane overlap fix, mem11). Next: black Library grid on a new library, focus, video encode | hours |
 | Thermals to thermalmonitord | done (default on) | 0235 + 0237 board thermistors + 0245: on by default, thermalmonitord's job kept; therm9/10: nominal pressure at idle; therm11: pressure 30 (critical) under 8-thread load, LMh holds the die at 56-69 C. Left: calibration (critical at 43 C board), pressure falling after load | - |
 | Wi-Fi 5 GHz | needs a reference | ruled out: second rail (stock DT has ch0 only), board data, regulatory (firmware allows ch 36), ath10k pdev params (0236). Next: WMI trace from Android/Linux on this phone to diff; radio in the default boot | 1-2 days |
 | Cellular control, SMS | deferred (2026-11-27) | 0238-0240 (`bluecell=1`): ABM boots the modem (cell4), CommCenter talks QMI to it (UIM, NAS, WDS, DMS); card status reads "SIM absent". Next: SIM detected, NAS registration, SMS | 2-4 days |
@@ -19,7 +19,7 @@ boot test. These are plans, not results: the tracker and LOG.md record only what
 | GPS | after QMI | modem GNSS over QMI LOC | 2-4 days |
 | Suspend / battery | hard | every subsystem must vote down so the AOP sleeps (floor 200 mA vs 176 mA recovery) | days-week |
 | Calls, hotspot | hard | need mic + ADSP voice; data + AP mode | weeks |
-| Passcode | works (`bluepasscode=1`) | 0246: set, lock at display off, keypad, unlock (passcode7). 0253 (built, untested): kept across reboots in keybagd's systembag.kb. Left: default on | 0.5 day |
+| Passcode | works (`bluepasscode=1`) | 0246: set, lock at display off, keypad, unlock (passcode7). 0253 (built, untested: Settings' keypad drops scripted taps, mem10-11): kept across reboots in keybagd's systembag.kb. Left: default on | 0.5 day |
 | Face ID, Apple Pay, NFC, USB host | not worth it | no Secure Enclave / TrueDepth | - |
 
 Also: memory pressure is normal with Camera open since 0248 (XNU 3.3 GiB, was 2.2 GiB; warning before), but

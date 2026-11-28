@@ -1559,13 +1559,22 @@ Launch copies: MetalHello's 8 drawables at launch are all created in one 5 s win
     into a format-540 texture write both planes. A compute write into a format-540 texture writes neither (all
     0). Open, not what Photos hits.
   - Fix: 0994 sizes each plane from its real rows and moves a plane that starts inside the one before it to the
-    next 64-byte step (`bluesurf_planefix=0` turns it off). Built, not tested.
+    next 64-byte step (`bluesurf_planefix=0` turns it off).
 - Passcode (0253 on this boot): Settings' Passcode pane opens (`openurl App-prefs:PASSCODE`) and takes the
   entry and verification. The pane still says "Turn Passcode On", and keybagd makes no change call (sel 15)
   to the kernel. Nothing in the Preferences or profiled log. passcode7 set one in the same pane, so the boot
   set needs checking.
 
-Next: boot 0994 and check the band; why keybagd gets no change call; the black grid on a new library; rear focus.
+- mem11 (kernel 7e31e187ca95 with 0994): both photos' full-size views and the scrubber cells show no band (checked on
+  the phone, not committed: personal photos). The first 16 moves the kernel logged: 1126x1500 (2), 360x480 (8,
+  Camera's thumbnails), 512x512, 1125x2250, 787x1575, 94x126, 95x127. No panic; the home screen and apps draw as
+  before. The Library tab and Recents grid are still black.
+- Passcode on mem11: same as mem10, keybagd makes no change call. Entering digits through `bluesh touch` drops
+  or merges taps on the keypad, and with 7391 Settings showed "This Passcode Can Be Easily Guessed" without "Use
+  Anyway", so the entered code is not known. The 0253 test needs a reliable way to set the passcode first (a
+  slower tap helper or a direct `MKBKeyBagChangeSystemSecret` tool).
+
+Next: set the passcode reliably and test 0253 across a reboot; the black grid on a new library; rear focus.
 
 **Video decode (vtdec, `tools/camera/vtdec`, mem9).** 10 s ffmpeg test clips through `VTDecompressionSession`
 (AVAssetReader samples, NV12 IOSurface output). Both codecs decode; the session reports no hardware decoder
