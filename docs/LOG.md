@@ -1546,8 +1546,26 @@ Launch copies: MetalHello's 8 drawables at launch are all created in one 5 s win
 - New: the Library tab and the Recents grid draw black on the new library (cells there: a tap opens the photo).
 - GPU memory: peak 762 MiB WC pages (mem7/8: ~530), with 1080p decodes and repeated Photos launches; no jetsam.
 
-Next: dump surfaces at completion (am-0012) to find the band; the black grid on a new library; Camera's
-thumbnail; rear focus.
+- mem10 (kernel d143f5ff4750, am-0015 completion dumps, 2026-11-29): the band is a plane overlap in the kernel.
+  - `NATIVE_METAL_TEXTURE_LOG`: Photos' 1126x1500 420f surface has luma rows of 1152 bytes and its chroma at
+    1704000 (= 1136 x 1500). Luma ends at 1728000, so its last ~21 rows and chroma's first ~21 rows are the same
+    bytes. The 1496x1122 surfaces (rows 1536, chroma at 1732800) do not overlap.
+  - Cause: `sweet_surface_layout` rounds each plane's rows up to 64 bytes (CoreVideo asks for 16-byte steps,
+    1136) and keeps the caller's plane offset and size.
+  - Earlier "missing chroma texels [W mod 96, 96)" was my reading at a wrong chroma offset (1536 x 1128), not a
+    GPU fault. At the logged offsets the dumped planes have no zero bytes.
+  - `gpu/metal/test/ragged.mm`: every ragged `dispatchThreads` grid (96x1, 32x8, 16x16, ... over 748x561 and
+    563x750) runs all its threads; compute writes to R8/R16 plane textures fill each plane; a clear and draws
+    into a format-540 texture write both planes. A compute write into a format-540 texture writes neither (all
+    0). Open, not what Photos hits.
+  - Fix: 0994 sizes each plane from its real rows and moves a plane that starts inside the one before it to the
+    next 64-byte step (`bluesurf_planefix=0` turns it off). Built, not tested.
+- Passcode (0253 on this boot): Settings' Passcode pane opens (`openurl App-prefs:PASSCODE`) and takes the
+  entry and verification. The pane still says "Turn Passcode On", and keybagd makes no change call (sel 15)
+  to the kernel. Nothing in the Preferences or profiled log. passcode7 set one in the same pane, so the boot
+  set needs checking.
+
+Next: boot 0994 and check the band; why keybagd gets no change call; the black grid on a new library; rear focus.
 
 **Video decode (vtdec, `tools/camera/vtdec`, mem9).** 10 s ffmpeg test clips through `VTDecompressionSession`
 (AVAssetReader samples, NV12 IOSurface output). Both codecs decode; the session reports no hardware decoder

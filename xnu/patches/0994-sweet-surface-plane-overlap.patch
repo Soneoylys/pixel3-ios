@@ -1,0 +1,58 @@
+0994: a planar surface's planes from their real rows. Plane rows are rounded up to 64 bytes but the
+caller's plane offsets and sizes were kept: a 1126 x 1500 '420f' (rows asked 1136, given 1152) had its
+chroma start 21 luma rows before the luma's end, a green band along the top of portrait photos in
+Photos. Planes are sized from their rows and moved past the plane before (bluesurf_planefix=0: off).
+diff -urN a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+--- a/iokit/Kernel/arm/SweetSurface.cpp	2026-11-29 09:41:52
++++ b/iokit/Kernel/arm/SweetSurface.cpp	2026-11-29 09:41:53
+@@ -388,6 +388,8 @@
+ 	return sweet_row_align((uint64_t)sweet_div_up(width, ew) * bpe);
+ }
+ 
++static TUNABLE(uint32_t, sweet_surf_planefix, "bluesurf_planefix", 1);  /* 0994 */
++
+ /* Geometry from the creation properties (IOSurface.h keys). */
+ static IOReturn
+ sweet_surface_layout(SweetSurface *s, OSDictionary *props)
+@@ -421,7 +423,7 @@
+ 	OSArray *planes = OSDynamicCast(OSArray, props->getObject("IOSurfacePlaneInfo"));
+ 	s->planeCount = 0;
+ 	if (planes != NULL) {
+-		uint64_t next = s->offset;
++		uint64_t next = s->offset, prev_end = s->offset;
+ 		if (planes->getCount() > SWEET_SURFACE_MAX_PLANES) {
+ 			return kIOReturnBadArgument;
+ 		}
+@@ -445,6 +447,32 @@
+ 			p->offset = sweet_dict_u32(pd, "IOSurfacePlaneOffset", (uint32_t)next);
+ 			p->size = sweet_dict_u32(pd, "IOSurfacePlaneSize",
+ 			    p->bytesPerRow * sweet_div_up(p->height, p->elementHeight));
++			/*
++			 * 0994: the caller's plane offsets and sizes come from its own rows (CoreVideo: 16-byte
++			 * steps), and the rows above are rounded up to 64. A 1126 x 1500 '420f' asked for rows
++			 * of 1136, its chroma at 1136 * 1500 = 1704000; with rows of 1152 its luma ends at
++			 * 1728000, so its last 21 rows and the chroma's first 21 were the same bytes (a green
++			 * band along the top of portrait photos). Size each plane from its real rows and move
++			 * a plane that starts inside the one before it to the next 64-byte step past it.
++			 * Clients read the offsets back (IOSurfaceGetBaseAddressOfPlane), and the allocation
++			 * grows to the planes' end below. bluesurf_planefix=0: as before.
++			 */
++			if (sweet_surf_planefix) {
++				uint64_t need = (uint64_t)p->bytesPerRow * sweet_div_up(p->height, p->elementHeight);
++				if (p->size < need) {
++					p->size = (uint32_t)need;
++				}
++				if (i > 0 && (uint64_t)p->offset < prev_end) {
++					uint32_t moved = (uint32_t)((prev_end + 63) & ~63ull);
++					static uint32_t said;
++					if (said++ < 16) {
++						IOLog("SweetSurface: %u x %u plane %u at %u overlaps plane %u (ends at %llu): moved to %u\n",
++						    s->width, s->height, i, p->offset, i - 1, prev_end, moved);
++					}
++					p->offset = moved;
++				}
++				prev_end = (uint64_t)p->offset + p->size;
++			}
+ 			next = round_page((uint64_t)p->offset + p->size);
+ 			if ((uint64_t)p->offset + p->size > end) {
+ 				end = (uint64_t)p->offset + p->size;
