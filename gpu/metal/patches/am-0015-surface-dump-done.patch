@@ -1,0 +1,53 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -2286,6 +2286,42 @@
+  }
+  if(manifest)fclose(manifest);
+ }
++// pixel3-ios am-0015: NATIVE_METAL_DUMP_DONE=1 writes the surfaces (over 1 MiB, up to 64 MiB) a command buffer used, at its
++// completion, so a render target holds what the GPU drew (dumpSurfacesOnce writes at commit, before the GPU ran). One file
++// per surface ID, rewritten at most once a second; into the process's NSTemporaryDirectory()/surf-done.
++static void dumpSurfacesDone(NSSet *textures) {
++ static const bool on=getenv("NATIVE_METAL_DUMP_DONE")!=nullptr;
++ if(!on)return;
++ static std::mutex lock;
++ static NSMutableDictionary<NSNumber *,NSNumber *> *last;
++ std::lock_guard<std::mutex> guard(lock);
++ if(!last)last=[NSMutableDictionary new];
++ NSString *directory=[NSTemporaryDirectory() stringByAppendingPathComponent:@"surf-done"];
++ static std::atomic<bool> told{false};
++ if(!told.exchange(true)){NBLOG(@"native-metal: completion dump into %@",directory);
++  [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];}
++ const uint64_t now=nowUs();
++ for(id object in textures) {
++  if(![object isKindOfClass:[NBTexture class]])continue;
++  NBTexture *texture=(NBTexture *)object;IOSurfaceRef surface=texture.surface;
++  if(!surface)continue;
++  const size_t alloc=IOSurfaceGetAllocSize(surface);
++  if(alloc<=(1u<<20) || alloc>(64u<<20))continue;
++  NSNumber *key=@(IOSurfaceGetID(surface));
++  if(last[key] && now-last[key].unsignedLongLongValue<1000000)continue;
++  last[key]=@(now);
++  const uint32_t f=IOSurfaceGetPixelFormat(surface);const NmbTextureDescriptor d=texture.descriptor;
++  NSString *name=[NSString stringWithFormat:@"%u-%zux%zu-r%zu-%c%c%c%c-p%zu-f%llu.raw",IOSurfaceGetID(surface),IOSurfaceGetWidth(surface),
++                  IOSurfaceGetHeight(surface),IOSurfaceGetBytesPerRow(surface),(char)(f>>24),(char)(f>>16),(char)(f>>8),(char)f,
++                  IOSurfaceGetPlaneCount(surface),(unsigned long long)d.format];
++  FILE *out=fopen([directory stringByAppendingPathComponent:name].fileSystemRepresentation,"wb");
++  if(!out)continue;
++  IOSurfaceLock(surface,kIOSurfaceLockReadOnly,nullptr);
++  fwrite(IOSurfaceGetBaseAddress(surface),1,alloc,out);
++  IOSurfaceUnlock(surface,kIOSurfaceLockReadOnly,nullptr);
++  fclose(out);
++ }
++}
+ @interface NBCommandBuffer : NBObject {
+ @public
+  EncodedWork encodedWork;   // the command buffer's single encoder thread, not global counter deltas
+@@ -3922,6 +3958,7 @@
+  // Actual GPU completion (or a local refusal that never submitted) is the
+  // release point. A retained completed command must not pin every old frame.
+  frontStage(traceNumber,self.commitIndex,10);
++ dumpSurfacesDone(_surfaces);
+  for(IOSurfaceRef surface : inUse){IOSurfaceDecrementUseCount(surface);CFRelease(surface);}
+  inUse.clear();
+  [_surfaces removeAllObjects];[self disown];
