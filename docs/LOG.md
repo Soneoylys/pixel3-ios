@@ -1525,8 +1525,19 @@ Launch copies: MetalHello's 8 drawables at launch are all created in one 5 s win
   planar (YUV) IOSurfaces. Two tools to see each one: the plugin reads `/usr/local/etc/bluemetal.env`
   (`NAME VAR=VAL`, for processes boot-args cannot reach) and am-0011 turns the frontend's texture-log on with
   `NATIVE_METAL_TEXTURE_LOG=1` (plus `SHENG_LOG_GPU=1`).
+- Cause of the mosaic (mem7): Photos decodes every 512x512 tile of the shown photo and its neighbours into one
+  pooled 420f surface (id 466: 1089 uses in 2247 dumped commits, `NATIVE_METAL_DUMP_COMMITS`, am-0012), each drawn
+  through Core Image. `NATIVE_METAL_SOURCE_RACE=1` (am-0014): ~62% of watched sources change between commit and
+  completion. The pool reuses a surface unless `IOSurfaceIsInUse`; nothing counted GPU use outside the render
+  server (frontend: textures' lifetime there only; kernel: the use-count traps were no-ops). Not the decoder:
+  `heicdec IMG_0018.HEIC 256 w` writes a correct 4032x3024 image (ImageIO, software, 765 ms).
+  `NATIVE_METAL_YCBCR_PLANES=0` (converted images instead of planes in place): same mosaic in the scrubber.
+- Fix: am-0013 counts each surface a command buffer uses from commit to completion (IOSurfaceIncrementUseCount),
+  0252 makes the traps add to the shared count `IOSurfaceIsInUse` reads. mem8: the full-size view shows the
+  photo at full resolution (checked on the phone, not committed: it is a personal photo). Left: a thin band along
+  one edge with wrong chroma (likely the 448-wide edge tiles), and the scrubber's cells for older assets.
 
-Next: the full-size view's tiles; thumbnails for the older assets (assetsd's rebuild takes the HEIC's embedded
+Next: the full-size view's edge band; thumbnails for the older assets (assetsd's rebuild takes the HEIC's embedded
 thumbnail, which ours lack); the kernel to program NC_MODE_CNTL as Linux and answer 15; Camera's
 thumbnail; rear focus.
 

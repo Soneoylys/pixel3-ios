@@ -134,6 +134,7 @@ Updated as work lands. The detail is in the [engineering log](https://github.com
 - Done: XNU has 3.3 GiB instead of 2.2 GiB (0248: carve-outs packed into 0xa4000000..0xaa000000, RAM from
   0xaa000000). With Camera open: pressure normal (was warning), 0.91 GB wired, nothing compressed.
 - Done: Photos thumbnails for new photos (bluevt: VideoToolbox rotate-and-scale without the M2 scaler, 0250); shown in the All Photos grid (mem6).
+- Done: Photos' full-size view at full resolution (mem8): GPU use of IOSurfaces now counted (BlueMetal am-0013, kernel 0252), so pooled tile surfaces are not rewritten before the GPU reads them. Left: a thin edge band with wrong chroma.
 - Next: thumbnails for photos taken before it, Camera's thumbnail;
   rear focus (LC898219XI) later.
 
