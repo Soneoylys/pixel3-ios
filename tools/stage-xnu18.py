@@ -457,6 +457,8 @@ def stage_adreno(tree):
     edit(tree, FILES, catalog_anchor, additions(hunks[FILES][0]) + '\n' + catalog_anchor)
     edit(tree, bsd_files, 'bsd/dev/sweet_ufs.c', additions(hunks[bsd_files][0]) + 'bsd/dev/sweet_ufs.c')
     apply(tree, board, '0154')
+    # Match the carve-out below the shared device tree's DRAM base.
+    apply(tree, board, '0248', only='bsd/dev/blueline_gpu_mem.c')
 
     # Keep submit/latch synchronization and the IOSurface hold together.
     # The original declaration blocks also list a screenshot helper.
