@@ -72,7 +72,7 @@ def extract_ipsw(path, output):
         return filenames
 
 
-def pixel_adt(path, cpus):
+def pixel_adt(path, cpus, *, gmu=None, sqe=None, zap=None):
     donor, _ = adt.parse(adt.load(path))
     if donor.get('model') != adt.strs(MODEL) or donor.get('target-sub-type') != adt.strs(BOARD):
         raise ValueError(f'expected the {MODEL} ({BOARD}) donor device tree')
@@ -80,7 +80,7 @@ def pixel_adt(path, cpus):
     if donor_product is None or donor_product.get('app-macho-architecture') != adt.strs('arm64'):
         raise ValueError('expected a plain arm64 donor product')
 
-    root = mkadt.build(cpus=cpus, ufs=True)
+    root = mkadt.build(cpus=cpus, ufs=True, gpu_fw=gmu, sqe_fw=sqe, zap_fw=zap)
     for key in ('model', 'target-type', 'target-sub-type', 'manufacturer'):
         value = donor.get(key)
         if value is None:
@@ -130,6 +130,11 @@ def main():
     tree.add_argument('donor_tree', type=Path)
     tree.add_argument('output', type=Path)
     tree.add_argument('--cpus', type=int, choices=range(1, 9), default=1)
+    tree.add_argument('--gpu-fw', metavar='A630_GMU.BIN', help='GMU firmware from tools/fetch-gpu-fw.sh')
+    tree.add_argument('--gpu-sqe', default='auto', metavar='MODE|PATH',
+                      help='SQE firmware as in tools/mkadt.py (default auto)')
+    tree.add_argument('--gpu-zap', default='auto', metavar='MODE|PATH',
+                      help='ZAP firmware as in tools/mkadt.py (default auto)')
     args = parser.parse_args()
 
     try:
@@ -141,7 +146,14 @@ def main():
             for component, name in extract_ipsw(args.ipsw, args.output).items():
                 print(f'{component}: {args.output / name}')
         else:
-            data = adt.serialize(pixel_adt(args.donor_tree, args.cpus))
+            gmu = sqe = zap = None
+            if args.gpu_fw:
+                gmu = mkadt.gmu_firmware(args.gpu_fw)
+                sqe, _ = mkadt.sqe_firmware(args.gpu_sqe, args.gpu_fw)
+                zap, _ = mkadt.zap_firmware(args.gpu_zap, args.gpu_fw)
+            elif args.gpu_sqe != 'auto' or args.gpu_zap != 'auto':
+                parser.error('--gpu-sqe and --gpu-zap require --gpu-fw')
+            data = adt.serialize(pixel_adt(args.donor_tree, args.cpus, gmu=gmu, sqe=sqe, zap=zap))
             with args.output.open('xb') as output:
                 output.write(data)
     except (OSError, ValueError, KeyError, BadZipFile, struct.error) as exc:

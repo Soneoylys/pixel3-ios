@@ -37,7 +37,7 @@ def apply(tree, directory, number, moved=None, exclude=None, only=None):
     saved = {}
     kept = []
     content = patch.read_text(encoding='utf-8', errors='surrogateescape')
-    section = r'^diff --git ' if content.startswith('diff --git ') else r'^--- '
+    section = r'^diff --git ' if re.search(r'^diff --git ', content, re.MULTILINE) else r'^--- '
     for diff in re.split(f'(?={section})', content, flags=re.MULTILINE)[1:]:
         name, = re.findall(r'^\+\+\+ b/(.+)$', diff, flags=re.MULTILINE)
         if name == exclude or (only and name != only):
@@ -335,6 +335,94 @@ def stage_display_and_input(tree, source):
         apply(tree, board, number)
 
 
+def stage_display_console(tree, source):
+    driver = 'bsd/dev/sweet_ufs.c'
+    console = 'osfmk/console/serial_console.c'
+    hunks = apply(tree, source, '0047', {driver: (0, 1), console: (0,)})
+    declarations, log = hunks[driver]
+    header, declarations = additions(declarations).split('\n', 1)
+    anchor = '#include <libkern/libkern.h>\n'
+    edit(tree, driver, anchor, anchor + header + '\n')
+    anchor = 'extern void blueline_cpufreq_init(void);\n'
+    edit(tree, driver, anchor, declarations + '\n' + anchor)
+    start, log = additions(log).split('\n', 1)
+    anchor = '\tblueline_cpufreq_init();\n'
+    edit(tree, driver, anchor, start + '\n' + anchor)
+    anchor = '/* Root device for rd=ufsroot0 (IOFindBSDRoot). */'
+    edit(tree, driver, anchor, log + anchor)
+
+    anchor = '_cnputs(char *c, int size, bool poll)\n{\n'
+    edit(tree, console, anchor, anchor + '#if defined(ARM64_BOARD_CONFIG_SWEET)\n'
+         '\tsweet_log_append(c, size);\n#endif\n\n')
+    anchor = 'static inline void\n_cnputs(char *c, int size, bool poll)'
+    edit(tree, console, anchor, '#if defined(ARM64_BOARD_CONFIG_SWEET)\n'
+         'extern void sweet_log_append(const char *c, int size);\n#endif\n\n' + anchor)
+
+    mute = apply(tree, source, '0067', {console: (0, 1)})
+    declaration, check = mute[console]
+    anchor = 'extern void sweet_log_append(const char *c, int size);\n'
+    edit(tree, console, anchor, anchor + additions(declaration))
+    anchor = '\tsweet_log_append(c, size);\n'
+    edit(tree, console, anchor, anchor + additions(check))
+
+    # Keep the matched acquire/release paths when IOKit starts without its
+    # macOS daemon. The framebuffer publishes the upstream accelerator stub.
+    board = REPO / 'xnu' / 'patches'
+    service = 'iokit/Kernel/IOService.cpp'
+    start_iokit = 'iokit/Kernel/IOStartIOKit.cpp'
+    apply(tree, board, '0107', {service: (0,), start_iokit: (0,)})
+    anchor = '\tstartDeferredMatches();\n\tgetServiceRoot()->adjustBusy(-1);\n'
+    edit(tree, service, anchor, '\tstartDeferredMatches();\n'
+         '#if !defined(ARM64_BOARD_CONFIG_SWEET)\n\tgetServiceRoot()->adjustBusy(-1);\n#endif\n')
+    anchor = '#if !NO_KEXTD\n\tif (OSKext::iokitDaemonAvailable()) {'
+    edit(tree, start_iokit, anchor,
+         '#if !NO_KEXTD && !defined(ARM64_BOARD_CONFIG_SWEET)\n'
+         '\tif (OSKext::iokitDaemonAvailable()) {')
+
+
+def stage_adreno(tree):
+    board = REPO / 'xnu' / 'patches'
+    bsd_files = 'bsd/conf/files'
+    ufs = 'bsd/dev/sweet_ufs.c'
+    catalog_anchor = '# tightbeamc generated'
+    dpu = 'iokit/Kernel/arm/BlueDPU.cpp'
+    platform = 'iokit/Kernel/IOPlatformExpert.cpp'
+
+    apply(tree, board, '0123')
+    apply(tree, board, '0125', {bsd_files: (0,), ufs: (0, 1)})
+    edit(tree, bsd_files, 'bsd/dev/sweet_ufs.c',
+         'bsd/dev/blueline_gpu.c\t\tstandard\nbsd/dev/sweet_ufs.c')
+    anchor = 'extern void blueline_touch_init(void);\n'
+    edit(tree, ufs, anchor, anchor + 'extern void blueline_gpu_probe(void);\n')
+    anchor = '\tblueline_touch_init();\n'
+    edit(tree, ufs, anchor, anchor + '\tblueline_gpu_probe();\n')
+    for number in ('0126', '0128', '0136', '0137', '0138'):
+        apply(tree, board, number)
+
+    hunks = apply(tree, board, '0140', {FILES: (0,)})
+    edit(tree, FILES, catalog_anchor, additions(hunks[FILES][0]) + '\n' + catalog_anchor)
+    apply(tree, board, '0144')
+    hunks = apply(tree, board, '0145', {platform: (1,)})
+    anchor = '#endif // defined(__arm64__)\n}\n\nint\nPEHaltRestartInternal'
+    edit(tree, platform, anchor, anchor.replace('\n}', '\n' + additions(hunks[platform][0]) + '}'))
+    hunks = apply(tree, board, '0147', {FILES: (0,)})
+    edit(tree, FILES, catalog_anchor, additions(hunks[FILES][0]) + '\n' + catalog_anchor)
+    apply(tree, board, '0151')
+    hunks = apply(tree, board, '0153', {FILES: (0,), bsd_files: (0,)})
+    edit(tree, FILES, catalog_anchor, additions(hunks[FILES][0]) + '\n' + catalog_anchor)
+    edit(tree, bsd_files, 'bsd/dev/sweet_ufs.c', additions(hunks[bsd_files][0]) + 'bsd/dev/sweet_ufs.c')
+    apply(tree, board, '0154')
+
+    # Keep submit/latch synchronization and the IOSurface hold together.
+    # The original declaration blocks also list a screenshot helper.
+    hunks = apply(tree, board, '0157', {dpu: (0,)})
+    anchor = 'extern "C" int blue_dpu_scanout(void);\n'
+    edit(tree, dpu, anchor, anchor + additions(hunks[dpu][0]))
+    hunks = apply(tree, board, '0158', {dpu: (0,)})
+    anchor = 'extern "C" uint32_t blue_dpu_flip_settle(void);\n'
+    edit(tree, dpu, anchor, anchor + additions(hunks[dpu][0]))
+
+
 def stage(tree, sweet, hfs=None, target_header=None):
     require_pin(tree, XNU)
     require_pin(sweet, SWEET)
@@ -414,6 +502,8 @@ def stage(tree, sweet, hfs=None, target_header=None):
     if hfs:
         stage_hfs(tree, source, hfs, target_header)
     stage_display_and_input(tree, source)
+    stage_display_console(tree, source)
+    stage_adreno(tree)
     git(tree, 'diff', '--check', check=True)
 
 
