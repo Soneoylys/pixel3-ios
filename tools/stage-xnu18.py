@@ -66,10 +66,10 @@ def apply(tree, directory, number, moved=None, exclude=None, only=None):
 
 def edit(tree, name, before, after):
     path = tree / name
-    text = path.read_text()
+    text = path.read_text(encoding='utf-8', errors='surrogateescape')
     if text.count(before) != 1:
         raise ValueError(f'{name}: missing or ambiguous context')
-    path.write_text(text.replace(before, after), newline='\n')
+    path.write_text(text.replace(before, after), encoding='utf-8', errors='surrogateescape', newline='\n')
 
 
 def additions(hunk):
@@ -101,6 +101,10 @@ def use_public_arm64_sources(tree):
         line, = (line for line in (tree / files).read_text().splitlines()
                  if line.startswith(filename + ' '))
         edit(tree, files, line, line + ' apple_amcc')
+    # Darwin 24's CPU helper uses MPIDR constants from the registers header.
+    # Match the include dependency used by the iPadOS 18 UniXNU reference.
+    edit(tree, f'{BOARD}/apple_arm64_cpu.h', '#include <sys/cdefs.h>\n',
+         '#include <sys/cdefs.h>\n#include <pexpert/arm64/apple_arm64_regs.h>\n')
 
 
 def stage_console(tree, source):
@@ -201,6 +205,8 @@ def stage_storage(tree, source):
     edit(tree, bsd_files, anchor, additions(register) + anchor)
     anchor = '//\n//\tNow check if we are trying to root on a memory device'
     edit(tree, bsd_init, anchor, additions(select_root) + anchor)
+    edit(tree, driver, '#include <vm/vm_kern.h>\n',
+         '#include <vm/vm_kern_xnu.h>\n')
     # Preserve the reference's checked, opt-in writes and 64-bit DMA.
     apply(tree, source, '0030')
     apply(tree, source, '0034')
@@ -339,7 +345,10 @@ def stage(tree, sweet, hfs=None, target_header=None):
          '#define MAX_CPU_CLUSTERS               1\n'
          '#define CORE_NCTRS                     8 /* KPC is not enabled for this target. */\n'
          '#endif /* ARM64_BOARD_CONFIG_SWEET */\n\n#ifdef ARM64_BOARD_CONFIG_VMAPPLE')
-    # Darwin 24 already declares cpu_signal_handler in sleh.c.
+    # The in-file declaration is guarded by Apple's HAS_IPI. The upstream
+    # machine_cpu.h declaration also covers SDM845's GIC IRQ path.
+    edit(tree, f'{ARM}/sleh.c', '#include <arm/rtclock.h>\n',
+         '#include <arm/rtclock.h>\n#include <arm/machine_cpu.h>\n')
 
     apply(tree, source, '0016', {FILES: (0,)})
     apply(tree, source, '0017')
