@@ -187,6 +187,11 @@ oversampling 32). After the pulses, CTS clear to send, and:
 - Read Local Version -> `04 0E 0C 01 01 10 00 08 0000 08 1D00 ...`: HCI 0x08 (4.2), LMP 0x08, Qualcomm (0x001D).
 The probe's reads stop at a byte count, so replies spill into the next read; the next step needs an H4 parser.
 
+## Result: controller up (0256 `/dev/bluebt` + `tools/bt/btup`, mem20)
+3.2 Mbaud change answered by vendor event `ff 02 92 01`; rampatch 840 segments in 926 ms (mode 3, last acked); NVM
+19 segments, stock file unedited; HCI Reset OK; Read Local Version after patch: HCI/LMP 9, subversion 0x2be. BD_ADDR
+reads the NVM default 39:90:21:74:07:00. After setup the controller sends IBS sleep (0xFE).
+
 ## 5. Recommended first milestone
 **"Version read + HCI Reset + Read Local Version over UART6 from a kernel test, at 115200, no firmware."**
 Most of WCN3990's ROM answers HCI without the patch (Linux sends the 0xFC00/0x19 version read before any

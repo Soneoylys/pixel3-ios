@@ -1626,6 +1626,19 @@ calling process instead of mediaserverd. vtenc `inproc`:
 So: H.264 at 640x480 is a usable recording path today (Camera records in mediaserverd, which runs the encoder
 in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p speed.
 
+**Bluetooth: firmware loaded (0256 `/dev/bluebt`, tools/bt/btup, mem20).** The kernel now only exposes the raw
+UART (bring-up on first open; ioctls for the power pulses, baud with the SE6 clock source following, flow control,
+read timeout); `btup` does the Linux btqca sequence from userland, so changes need no reboot. First run:
+- baud change to 3.2 Mbaud (0xFC48 idx 0x11, SE6 at 102.4 MHz): vendor event `ff 02 92 01` at the new rate, version
+  read answers at 3.2 Mbaud.
+- rampatch crbtfw21.tlv (204012 bytes, download mode 3): 840 segments, only the last acked, 926 ms.
+- NVM crnv21.bin (stock, unedited: tag 17 already IBS on and baud 0x11): 19 segments, each acked by the VSE plus a
+  Command Complete with opcode 0.
+- HCI Reset OK. Read Local Version: HCI/LMP 9 (5.0) subversion 0x2be, Qualcomm (4.2 before the patch).
+- BD_ADDR 39:90:21:74:07:00: the NVM default; the phone's real address still has to be found and set (0xFC14).
+- The controller then sends IBS sleep (0xFE); btup answers wake requests and wakes it before commands.
+Next: BD_ADDR, and the iOS 16 bluetoothd transport (TTY vs UART.SK).
+
 **Bluetooth: first HCI exchange (0255, `bluebt=1`, mem19).** A polled kernel thread 20 s after boot: RPMh votes
 (L7a, L17a, L25a, RF_CLK2, as Wi-Fi), GCC votes (wrapper 0 AHB/core, SE6 bit 16), SE6 RCG to 7.3728 MHz (DFS was
 off), GPIO 45-48 to qup6, SE6 FIFO UART 8N1 (firmware protocol 2, FIFO enabled, QUP v1.1), power pulses 0xC0 at 2400 /

@@ -1,0 +1,370 @@
+0256: /dev/bluebt (bluebt=1): the raw WCN3990 UART for a userland HCI setup (tools/bt/btup). First open brings
+up rails, clock, pins and SE6; write sends, read waits up to the read timeout; ioctls for the power pulses, baud
+(2400/115200/3000000/3200000, SE6 clock source follows: 7.3728/96/102.4 MHz), flow control and read timeout.
+The 0255 probe runs only with bluebt=2. TX feeds the FIFO, so writes of any length.
+
+--- a/bsd/dev/blueline_bt.c
++++ b/bsd/dev/blueline_bt.c
+@@ -18,6 +18,17 @@
+  * Stops early, without touching the SE, if the SE6 clock does not come on
+  * or the SE firmware is not UART (protocol 2) or its FIFO interface is
+  * disabled (SE2, the touch SE, is GPI-only).
++ *
++ * 0256: that probe now runs only with bluebt=2. bluebt=1 (or 2) makes
++ * /dev/bluebt, the raw UART for a userland HCI setup (tools/bt/btup):
++ * the first open brings up rails, clock, pins and the SE; write sends
++ * bytes (returns once they are on the wire), read returns what has
++ * arrived, waiting up to the read timeout for the first byte (0 bytes on
++ * timeout). ioctls: BLUEBT_PULSE (power pulses at 2400/115200, leaves the
++ * port at 115200 with flow control on), BLUEBT_BAUD (2400, 115200,
++ * 3000000 or 3200000: the SE6 clock source follows), BLUEBT_FLOW (0 =
++ * RTS held not-ready and CTS ignored, 1 = hardware flow control),
++ * BLUEBT_TIMEOUT (read timeout in ms). One opener at a time.
+  */
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <sys/param.h>
+@@ -27,6 +38,13 @@
+ #include <kern/sched_prim.h>
+ #include <machine/machine_routines.h>
+ #include <pexpert/pexpert.h>
++#include <sys/conf.h>
++#include <sys/errno.h>
++#include <sys/ioccom.h>
++#include <sys/proc.h>
++#include <sys/uio.h>
++#include <kern/locks.h>
++#include <miscfs/devfs/devfs.h>
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ extern uint32_t blueline_cmddb_addr(const char *id);
+@@ -114,6 +132,8 @@
+ #define BT_LOG_MAX	64
+ 
+ static vm_offset_t gcc, tlmm, qup, se;
++static uint32_t se_rate = SE_RATE, cur_baud = 115200, tx_depth = 16;
++static int rcg_set(uint32_t rate);
+ static int bt_chan;
+ static unsigned oversampling = 32;
+ 
+@@ -251,14 +271,7 @@
+ 		}
+ 	} else {
+ 		/* F(7372800, P_GPLL0_OUT_EVEN, 1, 384, 15625): pre_div 1, src 6, dual edge, M 384, N ~(N-M), D ~N */
+-		wr(rcg + RCG_M, 384u);
+-		wr(rcg + RCG_N, ~(15625u - 384u) & 0xffffu);
+-		wr(rcg + RCG_D, ~15625u & 0xffffu);
+-		wr(rcg + RCG_CFG, 1u | (6u << 8) | (2u << 12));
+-		wr(rcg + RCG_CMD, rd(rcg + RCG_CMD) | 1u);
+-		for (int i = 0; i < 500 && (rd(rcg + RCG_CMD) & 1u); i++) {
+-			delay(1);
+-		}
++		(void)rcg_set(SE_RATE);
+ 		printf("BLUE BT: SE6 RCG set to 7.3728 MHz: cmd %#x cfg %#x\n", rd(rcg + RCG_CMD), rd(rcg + RCG_CFG));
+ 		sel = 0;
+ 	}
+@@ -272,12 +285,51 @@
+ 
+ /* ---- UART ---- */
+ 
+-static void
++/* SE6 RCG straight from GPLL0 even (300 MHz) through M/N (gcc-sdm845.c ftbl_gcc_qupv3_wrap0_s0_clk_src). */
++static int
++rcg_set(uint32_t rate)
++{
++	static const struct { uint32_t rate, m, n; } t[] = {
++		{ 7372800u, 384, 15625 }, { 96000000u, 8, 25 }, { 102400000u, 128, 375 },
++	};
++	vm_offset_t rcg = gcc + GCC_S6_RCG;
++	for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
++		if (t[i].rate != rate) {
++			continue;
++		}
++		uint32_t m = t[i].m, n = t[i].n;
++		wr(rcg + RCG_M, m);
++		wr(rcg + RCG_N, ~(n - m) & 0xffffu);
++		wr(rcg + RCG_D, ~n & 0xffffu);
++		wr(rcg + RCG_CFG, 1u | (6u << 8) | (2u << 12));
++		wr(rcg + RCG_CMD, rd(rcg + RCG_CMD) | 1u);
++		for (int k = 0; k < 500 && (rd(rcg + RCG_CMD) & 1u); k++) {
++			delay(1);
++		}
++		se_rate = rate;
++		return 0;
++	}
++	return EINVAL;
++}
++
++static int
+ uart_baud(uint32_t baud)
+ {
+-	uint32_t div = SE_RATE / (baud * oversampling);
++	uint32_t want = baud >= 3000000u ? (baud == 3000000u ? 96000000u : 102400000u) : SE_RATE;
++	if (baud != 2400 && baud != 115200 && baud != 3000000u && baud != 3200000u) {
++		return EINVAL;
++	}
++	if (want != se_rate) {
++		int err = rcg_set(want);
++		if (err) {
++			return err;
++		}
++	}
++	cur_baud = baud;
++	uint32_t div = se_rate / (baud * oversampling);
+ 	wr(se + GENI_SER_M_CLK_CFG, (div << 4) | 1u);
+ 	wr(se + GENI_SER_S_CLK_CFG, (div << 4) | 1u);
++	return 0;
+ }
+ 
+ static void
+@@ -293,14 +345,20 @@
+ 	wr(se + SE_GENI_M_IRQ_CLEAR, 0xffffffffu);
+ 	wr(se + SE_UART_TX_TRANS_LEN, n);
+ 	wr(se + SE_GENI_M_CMD0, UART_START);
++	uint64_t t0 = mach_absolute_time();
+ 	for (uint32_t i = 0; i < n; i += 4) {
+ 		uint32_t word = 0;
+ 		for (uint32_t k = 0; k < 4 && i + k < n; k++) {
+ 			word |= (uint32_t)b[i + k] << (8 * k);
+ 		}
++		while ((rd(se + SE_GENI_TX_FIFO_STATUS) & 0xfffffffu) >= tx_depth - 1) {
++			if (ms_since(t0) >= ms) {
++				break;
++			}
++			delay(5);
++		}
+ 		wr(se + SE_GENI_TX_FIFOn, word);
+ 	}
+-	uint64_t t0 = mach_absolute_time();
+ 	uint32_t st = 0;
+ 	while (!((st = rd(se + SE_GENI_M_IRQ_STATUS)) & M_CMD_DONE) && ms_since(t0) < ms) {
+ 		delay(20);
+@@ -358,6 +416,10 @@
+ 		oversampling = 16;
+ 	}
+ 	uint32_t rx_depth = (hw1 >> 16) & 0x3fu;
++	tx_depth = (hw0 >> 16) & 0x3fu;
++	if (tx_depth < 4) {
++		tx_depth = 16;
++	}
+ 	wr(se + GENI_CGC_CTRL, rd(se + GENI_CGC_CTRL) | 0x7fu);
+ 	wr(se + SE_DMA_GENERAL_CFG, rd(se + SE_DMA_GENERAL_CFG) | 0xfu);
+ 	wr(se + GENI_OUTPUT_CTRL, 0x7fu);
+@@ -410,15 +472,17 @@
+ 	hexlog("  rx", rx, got);
+ }
+ 
+-static void
+-bt_thread(__unused void *arg, __unused wait_result_t w)
++/* Rails, clock, pins, SE; once. */
++static bool bt_ready;
++
++static bool
++bt_up(void)
+ {
+-	int delay_s = 20;
+-	(void)PE_parse_boot_argn("bluebt_delay", &delay_s, sizeof(delay_s));
+-	bt_sleep((unsigned)delay_s * 1000u);
+-	printf("BLUE BT: start\n");
++	if (bt_ready) {
++		return true;
++	}
+ 	if (!bt_power()) {
+-		return;
++		return false;
+ 	}
+ 	gcc = ml_io_map(GCC_PA, 0x60000);
+ 	tlmm = ml_io_map(TLMM_EAST_PA, 0x40000);
+@@ -426,12 +490,12 @@
+ 	se = ml_io_map(SE_PA, 0x4000);
+ 	if (!gcc || !tlmm || !qup || !se) {
+ 		printf("BLUE BT: MMIO mapping failed\n");
+-		return;
++		return false;
+ 	}
+ 	int sel = bt_clock();
+ 	if (sel < 0) {
+ 		printf("BLUE BT: no SE6 clock; stopping\n");
+-		return;
++		return false;
+ 	}
+ 	for (int g = 45; g <= 48; g++) {
+ 		printf("BLUE BT: GPIO %d cfg %#x io %#x\n", g, rd(tlmm + 0x1000u * (uint32_t)g),
+@@ -442,24 +506,38 @@
+ 	wr(tlmm + 0x1000u * 47, 1u << 2);		/* TX: qup6, 2 mA, no pull */
+ 	wr(tlmm + 0x1000u * 48, (1u << 2) | 3u);	/* RX: qup6, pull-up */
+ 	if (!uart_init(sel)) {
+-		return;
++		return false;
+ 	}
++	bt_ready = true;
++	return true;
++}
+ 
+-	/* Power pulses (hci_qca.c qca_send_power_pulse), flow control off. */
++/* Power pulses (hci_qca.c qca_send_power_pulse), then 115200 with flow control and RX running. */
++static int
++bt_pulse(void)
++{
+ 	static const uint8_t off = 0xc0, on = 0xfc;
+-	uart_baud(2400);
+-	printf("BLUE BT: pulse off 0xc0 at 2400 -> %d\n", uart_tx(&off, 1, 100));
++	uart_flow(false);
++	(void)uart_baud(2400);
++	int e1 = uart_tx(&off, 1, 100);
+ 	bt_sleep(10);
+-	uart_baud(115200);
+-	printf("BLUE BT: pulse on 0xfc at 115200 -> %d, ios %#x\n", uart_tx(&on, 1, 100), rd(se + SE_GENI_IOS));
++	(void)uart_baud(115200);
++	int e2 = uart_tx(&on, 1, 100);
+ 	bt_sleep(100);
+ 	wr(se + SE_GENI_S_CMD0, UART_START);
+ 	uint8_t rx[64];
+-	uint32_t got = uart_rx(rx, sizeof(rx), sizeof(rx), 50);
+-	hexlog("after pulse", rx, got);
++	uint32_t got = uart_rx(rx, sizeof(rx), sizeof(rx), 20);
+ 	uart_flow(true);
+-	printf("BLUE BT: flow control on, ios %#x (bit 1 = CTS in, low = clear to send)\n", rd(se + SE_GENI_IOS));
++	printf("BLUE BT: pulses %d %d, %u bytes after, ios %#x\n", e1, e2, got, rd(se + SE_GENI_IOS));
++	return e1 ? e1 : e2;
++}
+ 
++static void
++bt_probe(void)
++{
++	if (!bt_up() || bt_pulse()) {
++		return;
++	}
+ 	static const uint8_t ver[] = { 0x01, 0x00, 0xfc, 0x01, 0x19 };
+ 	static const uint8_t reset[] = { 0x01, 0x03, 0x0c, 0x00 };
+ 	static const uint8_t lver[] = { 0x01, 0x01, 0x10, 0x00 };
+@@ -469,6 +547,121 @@
+ 	printf("BLUE BT: done\n");
+ }
+ 
++/* ---- /dev/bluebt ---- */
++
++#define BLUEBT_PULSE	_IO('B', 1)
++#define BLUEBT_BAUD	_IOW('B', 2, uint32_t)
++#define BLUEBT_FLOW	_IOW('B', 3, uint32_t)
++#define BLUEBT_TIMEOUT	_IOW('B', 4, uint32_t)
++
++static LCK_GRP_DECLARE(bt_grp, "blueline_bt");
++static LCK_MTX_DECLARE(bt_lock, &bt_grp);
++static bool bt_open;
++static uint32_t rd_timeout_ms = 100;
++
++static int
++bt_dev_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unused proc_t p)
++{
++	int err = 0;
++	lck_mtx_lock(&bt_lock);
++	if (bt_open) {
++		err = EBUSY;
++	} else if (!bt_up()) {
++		err = ENXIO;
++	} else {
++		bt_open = true;
++		rd_timeout_ms = 100;
++	}
++	lck_mtx_unlock(&bt_lock);
++	return err;
++}
++
++static int
++bt_dev_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused proc_t p)
++{
++	lck_mtx_lock(&bt_lock);
++	bt_open = false;
++	lck_mtx_unlock(&bt_lock);
++	return 0;
++}
++
++static int
++bt_dev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
++{
++	uint8_t buf[512];
++	int err = 0;
++	while (!err && uio_resid(uio) > 0) {
++		uint32_t n = (uint32_t)MIN(uio_resid(uio), (user_ssize_t)sizeof(buf));
++		err = uiomove((char *)buf, (int)n, uio);
++		if (!err) {
++			/* n bytes of 10 bits plus 100 ms */
++			err = uart_tx(buf, n, 100u + (uint32_t)((uint64_t)n * 10000u / cur_baud));
++			if (err) {
++				err = EIO;
++			}
++		}
++	}
++	return err;
++}
++
++static int
++bt_dev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
++{
++	uint8_t buf[512];
++	uint32_t max = (uint32_t)MIN(uio_resid(uio), (user_ssize_t)sizeof(buf));
++	/* first byte within the timeout, then whatever follows with gaps under 2 ms */
++	uint32_t got = uart_rx(buf, max, 1, rd_timeout_ms);
++	uint64_t last = mach_absolute_time();
++	while (got && got < max && ms_since(last) < 2) {
++		uint32_t more = uart_rx(buf + got, max - got, max - got, 1);
++		if (more) {
++			got += more;
++			last = mach_absolute_time();
++		}
++	}
++	return got ? uiomove((char *)buf, (int)got, uio) : 0;
++}
++
++static int
++bt_dev_ioctl(__unused dev_t dev, u_long cmd, caddr_t data, __unused int flag, __unused proc_t p)
++{
++	uint32_t v = (cmd == BLUEBT_PULSE) ? 0 : *(uint32_t *)(void *)data;
++	switch (cmd) {
++	case BLUEBT_PULSE: return bt_pulse() ? EIO : 0;
++	case BLUEBT_BAUD: return uart_baud(v);
++	case BLUEBT_FLOW: uart_flow(v != 0); return 0;
++	case BLUEBT_TIMEOUT: rd_timeout_ms = v ? v : 1; return 0;
++	default: return ENOTTY;
++	}
++}
++
++static const struct cdevsw bt_cdevsw = {
++	.d_open = bt_dev_open, .d_close = bt_dev_close,
++	.d_read = bt_dev_read, .d_write = bt_dev_write, .d_ioctl = bt_dev_ioctl,
++	.d_stop = eno_stop, .d_reset = eno_reset, .d_ttys = NULL, .d_select = eno_select,
++	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_reserved_1 = eno_getc,
++	.d_reserved_2 = eno_putc, .d_type = 0,
++};
++
++static void
++bt_thread(void *arg, __unused wait_result_t w)
++{
++	int mode = (int)(intptr_t)arg, delay_s = 20;
++	(void)PE_parse_boot_argn("bluebt_delay", &delay_s, sizeof(delay_s));
++	bt_sleep((unsigned)delay_s * 1000u);
++	if (mode & 2) {
++		printf("BLUE BT: start\n");
++		lck_mtx_lock(&bt_lock);
++		bt_probe();
++		lck_mtx_unlock(&bt_lock);
++	}
++	int major = cdevsw_add(-1, &bt_cdevsw);
++	if (major >= 0) {
++		devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0600, "bluebt");
++	}
++	printf("BLUE BT: /dev/bluebt %s\n", major >= 0 ? "ready" : "not made");
++}
++
+ void
+ blueline_bt_init(void)
+ {
+@@ -478,7 +671,7 @@
+ 	if (!enabled) {
+ 		return;
+ 	}
+-	if (kernel_thread_start(bt_thread, NULL, &thread) == KERN_SUCCESS) {
++	if (kernel_thread_start(bt_thread, (void *)(intptr_t)enabled, &thread) == KERN_SUCCESS) {
+ 		thread_deallocate(thread);
+ 	}
+ }
