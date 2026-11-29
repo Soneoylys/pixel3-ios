@@ -35,7 +35,7 @@ jobs:
           git init -q "$translator"
           git -C "$translator" fetch -q --depth 1 https://github.com/UniXNU/metal2vulkan.git "$M2V_SHA"
           git -C "$translator" checkout -q --detach FETCH_HEAD
-          brew install bison glslang rustup
+          brew install bison glslang llvm@21 rustup
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           "$(brew --prefix rustup)/bin/rustup" toolchain install 1.98.0 --profile minimal --target aarch64-apple-ios
       - name: Build Mesa on the Blueline GPU ABI
@@ -53,7 +53,10 @@ jobs:
           fi
       - name: Build the Metal plugin and frontend
         run: |
-          gpu/metal/build-metal.sh
+          path="$RUNNER_TEMP/metal-tools"
+          mkdir -p "$path"
+          ln -s "$(brew --prefix llvm@21)/bin/llvm-as" "$path/llvm-as"
+          PATH="$path:$PATH" gpu/metal/build-metal.sh
           for binary in gpu/mesa-ios/out/bluegl.dylib gpu/mesa-ios/out/bluevk.dylib \
                         gpu/metal/out/bluemetal.dylib gpu/metal/out/BlueMetal.bundle/BlueMetal; do
             test "$(lipo -archs "$binary")" = arm64
