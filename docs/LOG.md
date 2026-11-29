@@ -1642,6 +1642,9 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
 - `btup --restart` kept bluesh's pipe (fds >= 3), so its `run` never returned (blocked ~1 h); the child now closes
   them. After a live restart bluetoothd stopped after Write Class of Device and the pane spun; boot-time bring-up
   is fine.
+- mem28 (Settings > Bluetooth open): classic discovery runs: Write Scan Enable 3 (discoverable), 30 Inquiry
+  commands, 28 Inquiry Complete (status 0), no inquiry results (no discoverable classic device nearby). Pairing
+  needs a device in pairing mode.
 
 **Bluetooth: bluetoothd on the WCN3990 (0257, `btup --bridge`, mem21-22).** Ported from ios-redfin (MIT): the
 kernel control com.apple.uart.bluetooth + /dev/cu.bluetooth piped to /dev/btbridge, bluetooth/marconi-bt nubs and an
