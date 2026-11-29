@@ -1091,6 +1091,22 @@ registerHEVCEncoder(void *unused)
 	int status = reg('hvc1', info, create);
 	CFRelease(info);
 	say("software HEVC encoder (VCPHEVC) registered for hvc1: %d", status);
+
+	/*
+	 * H.264 likewise (Camera's "Most Compatible" video, and anything asking for avc1): H264VideoEncoder_CreateInstance
+	 * is exported by VideoProcessing.framework; H264SW.videocodec's VCPAVCRegisterEncoder is empty too.
+	 */
+	void *vp = dlopen("/System/Library/PrivateFrameworks/VideoProcessing.framework/VideoProcessing", RTLD_NOW | RTLD_LOCAL);
+	void *create264 = vp ? dlsym(vp, "H264VideoEncoder_CreateInstance") : NULL;
+	if (create264 == NULL) {
+		say("H.264 encoder not registered (VideoProcessing %p)", vp);
+		return;
+	}
+	const void *values264[] = { CFSTR("com.apple.videotoolbox.videoencoder.h264.sw"), CFSTR("H.264 (VideoProcessing, software)"), kCFBooleanFalse };
+	info = CFDictionaryCreate(NULL, keys, values264, 3, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	status = reg('avc1', info, create264);
+	CFRelease(info);
+	say("software H.264 encoder (VideoProcessing) registered for avc1: %d", status);
 }
 
 __attribute__((visibility("default"))) OSStatus
