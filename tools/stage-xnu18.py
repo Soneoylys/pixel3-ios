@@ -111,6 +111,19 @@ def use_public_arm64_sources(tree, source):
     for path in (f'{ARM}/ppl/sart.h', f'{ARM}/ppl/uat.h', f'{ARM}/tunables/tunables.s'):
         apply(tree, source, '0007', only=path)
 
+    # The upstream non-Apple target has no Apple PMU backend. Match the
+    # public config's virtual board, which also omits the Apple counters.
+    edit(tree, 'config/MASTER.arm64.sweet',
+         '#if SOC_IS_VIRTUALIZED\n#  CPU_COUNTERS_BASE = [ ]\n#else /*!SOC_IS_VIRTUALIZED*/\n'
+         '#  CPU_COUNTERS_BASE = [ config_cpu_counters config_pervasive_cpi config_pervasive_energy ]\n'
+         '#endif /*SOC_IS_VIRTUALIZED*/',
+         '#  CPU_COUNTERS_BASE = [ ]')
+    apply(tree, source, '0008', only='osfmk/arm/pmap/pmap_misc.c')
+    # UniXNU's non-apple-cache-monitor patch uses the stock ARM cache clean.
+    anchor = 'LEXT(CleanPoC_DcacheRegion_internal)\n'
+    edit(tree, f'{ARM}/caches_asm.s', anchor, '#if !defined(APPLE_ARM64_ARCH_FAMILY)\n'
+         '\t.globl EXT(CleanPoC_DcacheRegion_Force_nopreempt_nohid)\n'
+         'LEXT(CleanPoC_DcacheRegion_Force_nopreempt_nohid)\n#endif\n' + anchor)
     pmap = 'osfmk/arm/pmap/pmap.c'
     anchor = '\tint options), ARM_FORCE_FAST_FAULT_INDEX);\n\n'
     edit(tree, pmap, anchor,
@@ -180,6 +193,9 @@ def stage_console(tree, source):
          '\tsweet_early_disable();\n',
          '#if defined(SWEET)\n\t/* Switch to the final TTBR1 framebuffer alias before dropping TTBR0. */\n'
          '\tsweet_early_relocate(SWEET_EARLY_FB_VA);\n#endif\n')
+    # Match the monitor guard in UniXNU's non-apple-cache-monitor patch.
+    anchor = '\tml_enable_monitor();\n'
+    edit(tree, vm, anchor, '#if XNU_MONITOR\n' + anchor + '#endif\n')
     edit(tree, vm, '\tflush_mmu_tlb();\n\tkva_active = TRUE;',
          '\tflush_mmu_tlb();\n\tsweet_early_mark(10, "TTBR0 off; TLB flushed");\n\tkva_active = TRUE;')
     anchor = '\tinvalid_tte = (tt_entry_t*)(phystokv(invalid_ttep));\n'
