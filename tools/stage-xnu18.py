@@ -392,6 +392,7 @@ def stage_adreno(tree):
     ufs = 'bsd/dev/sweet_ufs.c'
     catalog_anchor = '# tightbeamc generated'
     dpu = 'iokit/Kernel/arm/BlueDPU.cpp'
+    fb = 'iokit/Kernel/arm/SweetFramebuffer.cpp'
     platform = 'iokit/Kernel/IOPlatformExpert.cpp'
 
     apply(tree, board, '0123')
@@ -427,6 +428,12 @@ def stage_adreno(tree):
     hunks = apply(tree, board, '0158', {dpu: (0,)})
     anchor = 'extern "C" uint32_t blue_dpu_flip_settle(void);\n'
     edit(tree, dpu, anchor, anchor + additions(hunks[dpu][0]))
+    hunks = apply(tree, board, '0159', {fb: (5,)})
+    anchor = '\tcase kSweetFBSwapWait:\n\tdefault:\n'
+    edit(tree, fb, anchor,
+         '\tcase kSweetFBSwapWait:\n' + additions(hunks[fb][0]) + '\t\tbreak;\n\tdefault:\n')
+    for number in ('0160', '0162', '0169'):
+        apply(tree, board, number)
 
 
 def stage(tree, sweet, hfs=None, target_header=None):
