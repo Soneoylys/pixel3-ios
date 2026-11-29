@@ -88,6 +88,10 @@ def use_public_arm64_sources(tree, source):
                '-Wl,-force_load,$(KDKROOT)/System/Library/KernelSupport/'
                'lib$(CURRENT_MACHINE_CONFIG).os.$(CURRENT_KERNEL_CONFIG).a\n')
     edit(tree, MAKE, support, 'ifneq ($(CURRENT_MACHINE_CONFIG),SWEET)\n' + support + 'endif\n')
+    # Darwin 24 moved the builder's Tightbeam export list to this variable.
+    # SWEET has no Tightbeam library, so omit its symbolset input as well.
+    anchor = 'TIGHTBEAM_EXPORTS := $(SRCROOT)/config/libTightbeam.exports\n'
+    edit(tree, MAKE, anchor, 'ifneq ($(CURRENT_MACHINE_CONFIG),SWEET)\n' + anchor + 'endif\n')
 
     # ios-sweet 0008 supplies empty units for Apple AMCC; the owner's
     # Darwin 24 reference gates those files on a separate platform option.
