@@ -39,7 +39,9 @@ The phone-layout feature flags still need validation in SpringBoard.
 
 The macOS root-image tool can assemble locally prepared OS, SystemOS and
 AppOS disk images into the Blueline HFS+ layout. This mode keeps the donor's
-build-specific settings.
+build-specific settings. Prepare plain disk images for the AEA-wrapped
+members with their matching restore keys. Use the AppOS member directly
+when it is already a disk image. [ipsw AEA guide](https://blacktop.github.io/ipsw/docs/guides/aea/)
 
 ```sh
 sudo tools/mkiosroot.sh --ipados18 OS.dmg SYSTEMOS.dmg APPOS.dmg work/ipados18-root.img
