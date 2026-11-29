@@ -1,15 +1,18 @@
 #!/bin/bash
 # Build the iOS root for the Pixel 3 on macOS: one case-sensitive, journaled
-# HFS+ volume with the iPhone X OS image and both cryptexes, as a raw disk
+# HFS+ volume with the donor OS image and both cryptexes, as a raw disk
 # image for the userdata partition (kernel boot-arg rd=ufsroot0).
 #
-#   sudo tools/mkiosroot.sh OS.dmg SYSTEMOS.dmg APPOS.dmg OUT.img [SIZE]
+#   sudo tools/mkiosroot.sh [--ipados18] OS.dmg SYSTEMOS.dmg APPOS.dmg OUT.img [SIZE]
 #
 # SIZE defaults to 16g. The three images come from the IPSW (BuildManifest:
 # OS, Cryptex1,SystemOS, Cryptex1,AppOS); macOS mounts them natively. Runs as
 # root because the copy must keep every file's owner (root, mobile, _logd,
 # ...) and read 0700 directories. Afterwards run tools/iosroot-tweaks.py on
-# the mounted result (this script does it if it finds it next to itself).
+# the mounted result in the default iOS 16 mode (this script runs the
+# corresponding tweaks if it finds them next to itself).
+# --ipados18 takes the prepared iPad 7 disk images and builds the HFS+
+# layout without the iOS 16 build-specific setup.
 #
 # Layout choices (what the iOS 16 userland expects, per ios-sweet's notes):
 # - On a real device the cryptexes live on the preboot volume and are
@@ -24,9 +27,18 @@
 # - logd's stores and the plain system keybag are created as restore would.
 set -euo pipefail
 
+layout=ios16
+if [[ ${1:-} == --ipados18 ]]; then
+	layout=ipados18
+	shift
+fi
 [[ $# -ge 4 ]] || { sed -n '2,11p' "$0"; exit 2; }
-[[ $(id -u) == 0 ]] || { echo "run with sudo (owners must be preserved)" >&2; exit 1; }
 os=$1 sysos=$2 appos=$3 out=$4 size=${5:-16g}
+if [[ $layout == ipados18 && ( $os == *.aea || $sysos == *.aea || $appos == *.aea ) ]]; then
+	echo "iPadOS 18 needs prepared disk images. An .aea archive cannot be mounted as a disk image." >&2
+	exit 2
+fi
+[[ $(id -u) == 0 ]] || { echo "run with sudo (owners must be preserved)" >&2; exit 1; }
 [[ ! -e $out ]] || { echo "refusing to overwrite $out" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 RSYNC=$(command -v /opt/homebrew/bin/rsync || command -v rsync)
@@ -98,17 +110,19 @@ for d in diagnostics uuidtext diagnostics/timesync; do
 	install -o 272 -g 272 -m 0644 /dev/null "$db/$d/.migrated"
 done
 
-install -d -o 0 -g 0 -m 0700 "$root/private/var/keybags"
-cat > "$root/private/var/keybags/systembag.kb" <<'EOF'
+if [[ $layout == ios16 ]]; then
+	install -d -o 0 -g 0 -m 0700 "$root/private/var/keybags"
+	cat > "$root/private/var/keybags/systembag.kb" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>KeyBagKeys</key><data>UElYRUwz</data></dict></plist>
 EOF
-chown 0:0 "$root/private/var/keybags/systembag.kb"
-chmod 0600 "$root/private/var/keybags/systembag.kb"
+	chown 0:0 "$root/private/var/keybags/systembag.kb"
+	chmod 0600 "$root/private/var/keybags/systembag.kb"
 
-if [[ -x $here/iosroot-tweaks.py ]]; then
-	python3 "$here/iosroot-tweaks.py" "$root"
+	if [[ -x $here/iosroot-tweaks.py ]]; then
+		python3 "$here/iosroot-tweaks.py" "$root"
+	fi
 fi
 
 df -h "$root"

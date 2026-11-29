@@ -37,6 +37,16 @@ The ADT uses the Pixel 3 GIC, CPU, framebuffer and UFS descriptions from
 core for bring-up. The canvas uses the Pixel's existing 1125×2250 pipeline.
 The phone-layout feature flags still need validation in SpringBoard.
 
+The macOS root-image tool can assemble locally prepared OS, SystemOS and
+AppOS disk images into the Blueline HFS+ layout. This mode keeps the donor's
+build-specific settings.
+
+```sh
+sudo tools/mkiosroot.sh --ipados18 OS.dmg SYSTEMOS.dmg APPOS.dmg work/ipados18-root.img
+```
+
+The donor image layout has yet to be verified with the full restore inputs.
+
 ## Pack the kernel and test the shim
 
 For a Darwin 24 Blueline kernel, select its `boot_args` layout explicitly:
