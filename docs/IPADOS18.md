@@ -49,9 +49,14 @@ sudo tools/mkiosroot.sh --ipados18 OS.dmg SYSTEMOS.dmg APPOS.dmg work/ipados18-r
 
 The donor image layout has yet to be verified with the full restore inputs.
 
-## Pack the kernel and test the shim
+## Build and pack the kernel
 
-For a Darwin 24 Blueline kernel, select its `boot_args` layout explicitly:
+GitHub Actions built and uploaded `blueline-darwin24-development` from
+`467a654`. Both shim layouts passed. The downloaded kernel also packed
+successfully with the J171AP donor device tree.
+[GitHub Actions build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46314164938)
+
+Select the Darwin 24 `boot_args` layout when packing the kernel:
 
 ```sh
 python3 tools/mkpayload.py work/kernel-ipados18 work/blueline-j171ap.adt \
@@ -83,8 +88,8 @@ The staging script also carries the iOS 16 IOSurface and framebuffer
 services, throttled CPU presentation, and the fitted panel path from patches
 0046, 0056, 0061 and 0115. The included power and volume keys and FTM5 touch
 path run through the upstream HID event services, including board polling
-fallback, edge gestures and the TLMM interrupt. Source staging is verified.
-The Darwin 24 compile and iPadOS 18 runtime ABI still need validation.
+fallback, edge gestures and the TLMM interrupt. GitHub CI compiled these
+drivers. The iPadOS 18 runtime ABI still needs validation.
 
 The power sensor path uses the upstream PM8998 RTC, PMI8998 and MAX1720x
 fuel-gauge readings, and the TSENS and PM8998 board thermal HID services.
