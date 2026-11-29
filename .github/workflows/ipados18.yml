@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: ipados18-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
@@ -19,6 +19,8 @@ jobs:
   shim:
     runs-on: macos-15
     timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
       - name: Install shim tools
@@ -31,19 +33,26 @@ jobs:
       - name: Test the iPadOS 18 handoff
         run: p2-shim/test/run-qemu.sh 'testkernel ok' ipados18
 
-  darwin24-baseline:
-    name: Build upstream Darwin 24 kernel baseline
+  darwin24:
+    name: Build Darwin 24 (${{ matrix.machine }})
     runs-on: macos-15
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [VMAPPLE, SWEET]
     env:
       MACOS_VERSION: '15.6'
       KERNEL_CONFIG: DEVELOPMENT
-      MACHINE_CONFIG: VMAPPLE
+      MACHINE_CONFIG: ${{ matrix.machine }}
       DXB_SHA: 663906528d1cd5ea8fde7de6f16de73db9511549
       XNU_SHA: 43a90889846e00bfb5cf1d255cdc0a701a1e05a4
+      SWEET_SHA: 4c7cc91ea672b3ec539ad1d45f5c96784aa43f25
       KDK_URL: https://github.com/dortania/KdkSupportPkg/releases/download/24G84/Kernel_Debug_Kit_15.6_build_24G84.dmg
       KDK_SHA256: 3bb6e83abbd5514c2b0ff3be56915ab6c7b18ed358a0db00063581c192b86d4d
     steps:
+      - uses: actions/checkout@v4
+        if: matrix.machine == 'SWEET'
       - name: Fetch the build scripts and public XNU
         working-directory: ${{ runner.temp }}
         run: |
@@ -53,6 +62,17 @@ jobs:
           git init -q dxb/xnu
           git -C dxb/xnu fetch -q --depth 1 https://github.com/apple-oss-distributions/xnu "$XNU_SHA"
           git -C dxb/xnu checkout -q --detach FETCH_HEAD
+      - name: Stage the iOS 16 Pixel 3 CPU path
+        if: matrix.machine == 'SWEET'
+        working-directory: ${{ runner.temp }}
+        run: |
+          git init -q sweet
+          git -C sweet fetch -q --depth 1 https://github.com/dipa-studio/ios-sweet "$SWEET_SHA"
+          git -C sweet checkout -q --detach FETCH_HEAD
+          python3 "$GITHUB_WORKSPACE/tools/stage-xnu18.py" dxb/xnu sweet
+          # The library must contain a plain ARM64 slice for SDM845.
+          sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="x86_64 arm64e arm64" VALID_ARCHS="x86_64 arm64e arm64"/' dxb/build.sh
+          grep -q 'VALID_ARCHS="x86_64 arm64e arm64"' dxb/build.sh
       - name: Stage the macOS 15.6 Kernel Debug Kit
         working-directory: ${{ runner.temp }}
         run: |
@@ -68,7 +88,7 @@ jobs:
           ditto kdk-unpacked/KDK.pkg/Payload "$kdk"
           ditto kdk-unpacked/KDK_SDK.pkg/Payload "$kdk"
           echo "KDKROOT=$kdk" >> "$GITHUB_ENV"
-      - name: Compile the kernel baseline
+      - name: Compile the kernel
         working-directory: ${{ runner.temp }}/dxb
         run: |
           # Reuse the pinned builder with the runner's existing Xcode and local KDK.
@@ -88,4 +108,5 @@ jobs:
           build_libplatform
           build_libdispatch
           build_xnu
-          shasum -a 256 build/xnu.obj/kernel.development.vmapple
+          machine=$(printf '%s' "$MACHINE_CONFIG" | tr '[:upper:]' '[:lower:]')
+          shasum -a 256 "build/xnu.obj/kernel.development.$machine"

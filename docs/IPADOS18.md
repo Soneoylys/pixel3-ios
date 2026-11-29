@@ -50,15 +50,24 @@ p2-shim/test/run-qemu.sh 'testkernel ok' ipados18
 
 ## Bring-up and upstream updates
 
-The donor preflight, ADT generation and shim handoff are the first milestone.
-The Darwin 24 Blueline kernel, root image and phone boot are still pending.
-Rebase the board code onto the Darwin 24 build in a versioned XNU patch
-directory when the first stack is ready. The pinned `ios-sweet` stack and
-this repository's iOS 16 stack are the references for the existing boot,
-interrupt, SMP, UFS, framebuffer and HID paths. Spot-checking against
-pristine Darwin 24 found that several machine-config and early platform
-patches need new context before the Pixel 3 hardware stack can build.
+GitHub Actions builds the Darwin 24 control target (`VMAPPLE`) and tries
+the Blueline target (`SWEET`). The Blueline job stages the existing machine
+configuration, device-tree platform expert, GICv3 interrupt and timer code,
+and eight-core PSCI path from pinned `ios-sweet` and this project's patch
+0101. It uses the Darwin 24 public assembly and pmap. The root image and
+the display, storage, HID and remaining hardware paths still need porting.
 
 Merge `andyleenz/pixel3-ios:develop` into the iPadOS 18 branch as the iOS 16
 port advances. Reuse board changes from those merges in the Darwin 24 stack
 and verify both shim layouts after edits to the shared loader.
+
+The owner's separate UniXNU Blueline port uses the same Darwin branch with
+iPadOS 18.7.11. Its run logs can cross-check Pixel hardware and iPadOS ABI
+details, especially GIC redistributor and framebuffer behavior. This branch
+carries forward the iOS 16 code and optimizations through its existing shim,
+drivers and patch stack.
+
+Phone checks are deferred. After GitHub CI produces a Blueline kernel and
+the donor root image is ready, check the first boot log, eight-core startup
+and IPIs, writable storage and SpringBoard. Then compare touch, display and
+GPU behavior against the iOS 16 port.
