@@ -9,7 +9,9 @@
  * registers them with VTRegisterVideoEncoderWithInfo as bluecam does in mediaserverd, encodes a moving gradient
  * (NV12), and prints the session status, whether VideoToolbox reports a hardware encoder, frames out, bytes and fps.
  * Settings to try, after the codec: avc1,noreorder,fast,baseline,nort,gop=N (no B-frames; speed over quality and
- * quality 0.25; H.264 baseline profile; real time off; keyframe interval).
+ * quality 0.25; H.264 baseline profile; real time off; keyframe interval), inproc (VTApplyRestrictions bit 4:
+ * run the encoder in vtenc's process instead of mediaserverd's com.apple.coremedia.compressionsession), noise (add
+ * luma noise to each frame), pace (submit at 30 fps wall time), br=N (average bit rate, default 4 bits per pixel).
  * With OUT it writes the stream to an MP4 (AVAssetWriter passthrough), e.g. to decode it again with vtdec.
  *
  * Copyright (c) 2026 pixel3-ios. MIT licence.
@@ -125,6 +127,9 @@ static int registerEncoder(uint32_t codec)
 
 static void out(void *ref, void *frameRef, OSStatus st, VTEncodeInfoFlags flags, CMSampleBufferRef sb)
 {
+	if (opt("v"))
+		printf("vtenc: frame %ld: status %d, flags %#x, %s\n", (long)(intptr_t)frameRef, (int)st, (unsigned)flags,
+		    sb ? "sample" : "no sample");
 	if (st != noErr || sb == NULL) {
 		if (firstErr == noErr) firstErr = st ? st : -1;
 		return;
@@ -144,6 +149,11 @@ static void fill(CVPixelBufferRef pb, int w, int h, int n)
 	size_t yr = CVPixelBufferGetBytesPerRowOfPlane(pb, 0);
 	for (int j = 0; j < h; j++)
 		for (int i = 0; i < w; i++) y[j * yr + i] = (uint8_t)(i + j + 4 * n);
+	if (opt("noise")) {	/* sensor-like noise: FaceTime's H.264 rate control skips frames it judges idle */
+		static uint32_t r = 1;
+		for (int j = 0; j < h; j++)
+			for (int i = 0; i < w; i++) { r = r * 1664525u + 1013904223u; y[j * yr + i] += (uint8_t)((r >> 24) & 15); }
+	}
 	uint8_t *c = CVPixelBufferGetBaseAddressOfPlane(pb, 1);
 	size_t cr = CVPixelBufferGetBytesPerRowOfPlane(pb, 1);
 	for (int j = 0; j < h / 2; j++)
@@ -163,6 +173,12 @@ int main(int argc, char **argv)
 		int w = argc > 3 ? atoi(argv[2]) : 1280, h = argc > 3 ? atoi(argv[3]) : 720;
 		int n = argc > 4 ? atoi(argv[4]) : 60;
 		const char *path = argc > 5 ? argv[5] : NULL;
+		if (opt("inproc")) {
+			/* Must run before the encoder registry exists (registerEncoder creates it). */
+			void (*apply)(uint32_t) = (void (*)(uint32_t))dlsym(RTLD_DEFAULT, "VTApplyRestrictions");
+			if (apply) apply(1u << 4);
+			printf("inproc: VTApplyRestrictions %s\n", apply ? "called" : "missing");
+		}
 		registerEncoder(codec);
 
 		VTCompressionSessionRef s = NULL;
@@ -176,6 +192,13 @@ int main(int argc, char **argv)
 		VTSessionCopyProperty(s, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder, NULL, &hw);
 		CFStringRef enc = NULL;
 		VTSessionCopyProperty(s, CFSTR("EncoderID"), NULL, &enc);
+		if (opt("props")) {
+			CFDictionaryRef sup = NULL;
+			VTSessionCopySupportedPropertyDictionary(s, &sup);
+			for (NSString *k in [[(__bridge NSDictionary *)sup allKeys] sortedArrayUsingSelector:@selector(compare:)])
+				printf("vtenc: property %s\n", k.UTF8String);
+			if (sup) CFRelease(sup);
+		}
 		VTSessionSetProperty(s, kVTCompressionPropertyKey_RealTime, opt("nort") ? kCFBooleanFalse : kCFBooleanTrue);
 		if (opt("noreorder"))
 			printf("vtenc: no reordering: %d\n", (int)VTSessionSetProperty(s, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse));
@@ -184,12 +207,19 @@ int main(int argc, char **argv)
 			    (int)VTSessionSetProperty(s, CFSTR("PrioritizeEncodingSpeedOverQuality"), kCFBooleanTrue),
 			    (int)VTSessionSetProperty(s, kVTCompressionPropertyKey_Quality, (__bridge CFNumberRef)@0.25));
 		}
+		if (opt("usage"))
+			printf("vtenc: usage %d: %d\n", atoi(opt("usage")), (int)VTSessionSetProperty(s, CFSTR("EncoderUsage"), (__bridge CFNumberRef)@(atoi(opt("usage")))));
+		if (opt("repeat"))
+			printf("vtenc: min repeated frames %d: %d\n", atoi(opt("repeat")), (int)VTSessionSetProperty(s, CFSTR("MinNumRepeatedFramesToEncode"), (__bridge CFNumberRef)@(atoi(opt("repeat")))));
+		if (opt("delay"))
+			printf("vtenc: max frame delay %d: %d\n", atoi(opt("delay")), (int)VTSessionSetProperty(s, kVTCompressionPropertyKey_MaxFrameDelayCount, (__bridge CFNumberRef)@(atoi(opt("delay")))));
 		if (opt("baseline"))
 			printf("vtenc: baseline: %d\n", (int)VTSessionSetProperty(s, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Baseline_AutoLevel));
 		if (opt("gop"))
 			printf("vtenc: keyframe interval: %d\n", (int)VTSessionSetProperty(s, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFNumberRef)@(atoi(opt("gop")))));
 		VTSessionSetProperty(s, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFNumberRef)@30);
-		VTSessionSetProperty(s, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFNumberRef)@(w * h * 4));
+		int br = opt("br") ? atoi(opt("br")) : w * h * 4;
+		printf("vtenc: bit rate %d: %d\n", br, (int)VTSessionSetProperty(s, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFNumberRef)@(br)));
 		VTCompressionSessionPrepareToEncodeFrames(s);
 
 		if (path) samples = [NSMutableArray array];
@@ -205,7 +235,11 @@ int main(int argc, char **argv)
 			if (pool) CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &pb);
 			else CVPixelBufferCreate(NULL, w, h, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, (__bridge CFDictionaryRef)src, &pb);
 			fill(pb, w, h, i);
-			st = VTCompressionSessionEncodeFrame(s, pb, CMTimeMake(i, 30), CMTimeMake(1, 30), NULL, NULL, NULL);
+			if (opt("pace")) {	/* submit at 30 fps wall time, as a camera would */
+				double due = t0 + i / 30.0, t = now();
+				if (due > t) usleep((useconds_t)((due - t) * 1e6));
+			}
+			st = VTCompressionSessionEncodeFrame(s, pb, CMTimeMake(i, 30), CMTimeMake(1, 30), NULL, (void *)(intptr_t)i, NULL);
 			CVPixelBufferRelease(pb);
 			if (st) { printf("vtenc: frame %d: VTCompressionSessionEncodeFrame %d\n", i, (int)st); break; }
 		}

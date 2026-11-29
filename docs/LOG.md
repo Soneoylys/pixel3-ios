@@ -1609,6 +1609,23 @@ registers both in mediaserverd; `tools/camera/vtenc` registers either and encode
 Next: find the 0.5 s per-frame wait (encode in-process, or trace mediaserverd's XPC/IOSurface path); H.264's
 codecBadDataErr; Camera video mode. The black grid on a new library; rear focus; Settings' passcode set path.
 
+**In-process encode (mem18).** `VTApplyRestrictions(1 << 4)` (exported; sets `sVTRunVideoEncodersInProcess`, read in
+`VTCompressionSessionCreateWithOptions`) before the encoder registry exists makes VideoToolbox run the encoder in the
+calling process instead of mediaserverd. vtenc `inproc`:
+- HEVC is CPU-bound, not waiting: 2.3-3.1 cores busy, 1.6 fps at 720p (~1.9 CPU-s per frame), 2.3 fps at 640x480.
+  The idle mediaserverd seen in mem17 was misleading. 60/60 frames, vtdec decodes all.
+- H.264 (FaceTime's JVTLib encoder, "H.264-legacy", usage 7): the first 19 frames return -8969 ("nothing to emit"),
+  every later one encodes, and CompleteFrames does not flush the 19 held back ("Sync Frame N doesn't exist", -50).
+  The -8969s are the start-up delay, not rate control: noise, 30 fps pacing, 4 Mbit/s, baseline and real time off
+  change nothing; `MaxFrameDelayCount` is unsupported (-12900). `EncoderUsage` accepts only 4 (crashes), 6 (14
+  frames delay) and 8; other values fall back to 7. Default frame reordering crashes (SIGSEGV); `noreorder` works.
+- Speed, one thread: 640x480 ~70 fps steady (120 frames in 2.26 s, 101 out, all decode); 960x540 ~9 fps;
+  1280x720 ~5 fps. Above VGA the encoder takes a much costlier path.
+- New vtenc options: inproc, noise, pace, br=N, delay=N, usage=N, repeat=N, props (supported properties), v.
+
+So: H.264 at 640x480 is a usable recording path today (Camera records in mediaserverd, which runs the encoder
+in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p speed.
+
 **Video decode (vtdec, `tools/camera/vtdec`, mem9).** 10 s ffmpeg test clips through `VTDecompressionSession`
 (AVAssetReader samples, NV12 IOSurface output). Both codecs decode; the session reports no hardware decoder
 (`UsingHardwareAcceleratedVideoDecoder`: -12900, not supported). Synchronous: H.264 1080p 10.8 fps, 720p 17.2 fps,

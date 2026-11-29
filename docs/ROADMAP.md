@@ -15,7 +15,7 @@ boot test. These are plans, not results: the tracker and LOG.md record only what
 | Auto-brightness | after sensors | ALS over the same SLPI stream to HID (0xff00/4) | +0.5 day |
 | Microphone | hard-ish | SLIMbus NGD + WCD934x + AFE TX port, input stream in the audio HAL | 3-5 days |
 | Video decode | works (software) | `tools/camera/vtdec` (mem9): VTDecompressionSession, software decoders, async: H.264 720p 110 fps, 1080p 51 fps; HEVC 1080p 65 fps (sync: 17 / 11 / 35). Left: playback in apps (AVPlayer) | - |
-| Video encode | in progress | iOS's own unregistered software encoders (no OpenH264): HEVC encodes and decodes back (vtenc, mem15) but at 1.5 fps at 720p, each frame waiting ~0.5 s with no CPU in use; H.264 (VideoProcessing's rtvc encoder) stops after 2-41 frames (codecBadDataErr). Venus hardware driver: 1-2 weeks | 1-2 days |
+| Video encode | in progress | iOS's own unregistered software encoders (no OpenH264): H.264 (FaceTime's encoder in VideoProcessing) in-process: 640x480 ~70 fps on one core, decodes back; drops the first 19 frames, 720p only ~5 fps (mem18). HEVC works but is CPU-bound at 1.6 fps at 720p. Venus hardware driver: 1-2 weeks | 1-2 days |
 | GPS | after QMI | modem GNSS over QMI LOC | 2-4 days |
 | Suspend / battery | hard | every subsystem must vote down so the AOP sleeps (floor 200 mA vs 176 mA recovery) | days-week |
 | Calls, hotspot | hard | need mic + ADSP voice; data + AP mode | weeks |
