@@ -432,7 +432,7 @@ def stage_adreno(tree):
     anchor = '\tcase kSweetFBSwapWait:\n\tdefault:\n'
     edit(tree, fb, anchor,
          '\tcase kSweetFBSwapWait:\n' + additions(hunks[fb][0]) + '\t\tbreak;\n\tdefault:\n')
-    for number in ('0160', '0162', '0169'):
+    for number in ('0160', '0162', '0169', '0184', '0189'):
         apply(tree, board, number)
 
 

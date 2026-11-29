@@ -86,9 +86,11 @@ The Darwin 24 compile and iPadOS 18 runtime ABI still need validation.
 The Adreno staging path carries the iOS 16 GMU, RPMh, SMMU, GPU memory
 and submission code through the DPU display path. It includes SwapWait
 completion tracking, the upstream fence-driven flip thread, IOSurface
-holds for scanout, lazy CPU cache maintenance and exact non-BGRA row
-strides. With local
-firmware prepared by `tools/fetch-gpu-fw.sh`, pass `--gpu-fw` to the donor
+holds for scanout, and lazy CPU cache maintenance. The framebuffer and
+touch driver use the upstream 1125×2250 canvas, with IOSurface backing
+allocations padded to four-row groups for direct Adreno rendering.
+Non-BGRA surfaces keep their requested row stride. With local firmware
+prepared by `tools/fetch-gpu-fw.sh`, pass `--gpu-fw` to the donor
 ADT command to use the same GMU, SQE and ZAP checks as the iOS 16 tools.
 GPU presentation and the later display optimizations still need verification
 against the donor system.
