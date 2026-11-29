@@ -68,7 +68,7 @@ def edit(tree, name, before, after):
     path = tree / name
     text = path.read_text(encoding='utf-8', errors='surrogateescape')
     if text.count(before) != 1:
-        raise ValueError(f'{name}: missing or ambiguous context')
+        raise ValueError(f'{name}: missing or ambiguous context near {before.strip().splitlines()[0]}')
     path.write_text(text.replace(before, after), encoding='utf-8', errors='surrogateescape', newline='\n')
 
 
@@ -76,7 +76,7 @@ def additions(hunk):
     return ''.join(line[1:] + '\n' for line in hunk.splitlines() if line.startswith('+'))
 
 
-def use_public_arm64_sources(tree):
+def use_public_arm64_sources(tree, source):
     # As in ios-sweet 0006, use the MacOSX master for the public ARM64 sources.
     # Apple boards keep using their own prebuilt assembly and pmap.
     config = (tree / 'config/MASTER.arm64.MacOSX').read_text()
@@ -105,6 +105,22 @@ def use_public_arm64_sources(tree):
     # Match the include dependency used by the iPadOS 18 UniXNU reference.
     edit(tree, f'{BOARD}/apple_arm64_cpu.h', '#include <sys/cdefs.h>\n',
          '#include <sys/cdefs.h>\n#include <pexpert/arm64/apple_arm64_regs.h>\n')
+
+    # Reuse the existing SWEET stand-ins for absent Apple SART, UAT and
+    # CPU-specific registers. Blueline uses its own SMMU and clock drivers.
+    for path in (f'{ARM}/ppl/sart.h', f'{ARM}/ppl/uat.h', f'{ARM}/tunables/tunables.s'):
+        apply(tree, source, '0007', only=path)
+
+    pmap = 'osfmk/arm/pmap/pmap.c'
+    anchor = '\tint options), ARM_FORCE_FAST_FAULT_INDEX);\n\n'
+    edit(tree, pmap, anchor,
+         anchor + 'MARK_AS_PMAP_TEXT static void pmap_phys_write_disable(vm_address_t va);\n\n')
+    # Keep the diagnostics on the public pmap path using the available PTE.
+    for reason in ('ppnum 0x%x locked down, cannot be owned', 'attempt to compress ppnum 0x%x owned'):
+        anchor = (f'panic("pmap_page_protect: {reason} by iommu %p, pve_p=%p",\n'
+                  '\t\t\t\t    ppnum, ptep_get_iommu(pte_p), pve_p);')
+        edit(tree, pmap, anchor,
+             anchor.replace('iommu %p', 'iommu ptep %p').replace('ptep_get_iommu(pte_p)', 'pte_p'))
 
 
 def stage_console(tree, source):
@@ -392,7 +408,7 @@ def stage(tree, sweet, hfs=None, target_header=None):
     apply(tree, REPO / 'xnu' / 'patches', '0101', exclude=routines)
     edit(tree, routines, 'Opt in to SMP. Never expose the A76s to this A55-only configuration.',
          'Opt in to SMP. The Blueline limit is all eight cores.')
-    use_public_arm64_sources(tree)
+    use_public_arm64_sources(tree, source)
     stage_console(tree, source)
     stage_storage(tree, source)
     if hfs:
