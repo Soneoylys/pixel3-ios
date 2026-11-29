@@ -8,6 +8,8 @@
  * (VideoProcessing.framework, exported) and HEVCVideoEncoder_CreateInstance (VCPHEVC.videocodec, exported). vtenc
  * registers them with VTRegisterVideoEncoderWithInfo as bluecam does in mediaserverd, encodes a moving gradient
  * (NV12), and prints the session status, whether VideoToolbox reports a hardware encoder, frames out, bytes and fps.
+ * Settings to try, after the codec: avc1,noreorder,fast,baseline,nort,gop=N (no B-frames; speed over quality and
+ * quality 0.25; H.264 baseline profile; real time off; keyframe interval).
  * With OUT it writes the stream to an MP4 (AVAssetWriter passthrough), e.g. to decode it again with vtdec.
  *
  * Copyright (c) 2026 pixel3-ios. MIT licence.
@@ -19,12 +21,70 @@
 #include <stdlib.h>
 #include <string.h>
 #include <mach/mach_time.h>
+#include <sys/resource.h>
+#include <pthread.h>
+#include <mach/mach.h>
+
+/* ',sample': every 0.5 s, each other thread's run state and the function its PC (and LR) is in. */
+static void *sampler(void *arg)
+{
+	mach_port_t self = mach_thread_self();
+	for (int round = 0; round < 6; round++) {
+		usleep(500000);
+		thread_act_array_t th;
+		mach_msg_type_number_t n;
+		if (task_threads(mach_task_self(), &th, &n) != KERN_SUCCESS) return NULL;
+		for (mach_msg_type_number_t i = 0; i < n; i++) {
+			if (th[i] == self) continue;
+			struct thread_basic_info bi;
+			mach_msg_type_number_t bc = THREAD_BASIC_INFO_COUNT;
+			thread_info(th[i], THREAD_BASIC_INFO, (thread_info_t)&bi, &bc);
+			arm_thread_state64_t st;
+			mach_msg_type_number_t sc = ARM_THREAD_STATE64_COUNT;
+			const char *pcs = "?", *lrs = "?";
+			if (thread_get_state(th[i], ARM_THREAD_STATE64, (thread_state_t)&st, &sc) == KERN_SUCCESS) {
+				Dl_info d;
+				if (dladdr((void *)arm_thread_state64_get_pc(st), &d) && d.dli_sname) pcs = d.dli_sname;
+				if (dladdr((void *)arm_thread_state64_get_lr(st), &d) && d.dli_sname) lrs = d.dli_sname;
+			}
+			printf("sample %d: thread %u state %d cpu %d/1000: %s <- %s\n", round, i, bi.run_state, bi.cpu_usage, pcs, lrs);
+			/* The caller chain (frame pointers): image and offset, as symbols in the shared cache are redacted. */
+			uint64_t fp = arm_thread_state64_get_fp(st);
+			for (int f = 0; f < 24 && fp && round == 2; f++) {
+				uint64_t ret = ((uint64_t *)fp)[1] & 0x0000000fffffffffull;
+				Dl_info d;
+				if (ret && dladdr((void *)ret, &d)) {
+					const char *b = d.dli_fname ? strrchr(d.dli_fname, '/') : NULL;
+					printf("  frame %d: %s +0x%llx %s\n", f, b ? b + 1 : "?", ret - (uint64_t)d.dli_fbase,
+					    d.dli_sname && strcmp(d.dli_sname, "<redacted>") ? d.dli_sname : "");
+				}
+				uint64_t next = ((uint64_t *)fp)[0];
+				if (next <= fp) break;
+				fp = next;
+			}
+			mach_port_deallocate(mach_task_self(), th[i]);
+		}
+		vm_deallocate(mach_task_self(), (vm_address_t)th, n * sizeof(*th));
+	}
+	return NULL;
+}
 
 static unsigned frames;
 static size_t bytes;
 static OSStatus firstErr;
 static CMFormatDescriptionRef fmt;
 static NSMutableArray *samples;	/* kept for OUT, written after the last frame */
+
+static const char *opts = "";
+
+/* The value after NAME in the CODEC argument's comma list ("" for a bare flag), or NULL. */
+static const char *opt(const char *name)
+{
+	size_t n = strlen(name);
+	for (const char *p = opts; (p = strstr(p, name)) != NULL; p += n)
+		if (p[-1] == ',' && (p[n] == ',' || p[n] == '=' || p[n] == 0)) return p[n] == '=' ? p + n + 1 : "";
+	return NULL;
+}
 
 static double now(void)
 {
@@ -94,11 +154,12 @@ static void fill(CVPixelBufferRef pb, int w, int h, int n)
 int main(int argc, char **argv)
 {
 	@autoreleasepool {
-		if (argc < 2 || (strcmp(argv[1], "avc1") && strcmp(argv[1], "hvc1"))) {
-			fprintf(stderr, "usage: vtenc avc1|hvc1 [W H [FRAMES [OUT.mp4]]]\n");
+		if (argc < 2 || (strncmp(argv[1], "avc1", 4) && strncmp(argv[1], "hvc1", 4))) {
+			fprintf(stderr, "usage: vtenc avc1|hvc1[,OPTION...] [W H [FRAMES [OUT.mp4]]]\n");
 			return 2;
 		}
 		uint32_t codec = argv[1][0] == 'a' ? 'avc1' : 'hvc1';
+		opts = argv[1];
 		int w = argc > 3 ? atoi(argv[2]) : 1280, h = argc > 3 ? atoi(argv[3]) : 720;
 		int n = argc > 4 ? atoi(argv[4]) : 60;
 		const char *path = argc > 5 ? argv[5] : NULL;
@@ -115,7 +176,18 @@ int main(int argc, char **argv)
 		VTSessionCopyProperty(s, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder, NULL, &hw);
 		CFStringRef enc = NULL;
 		VTSessionCopyProperty(s, CFSTR("EncoderID"), NULL, &enc);
-		VTSessionSetProperty(s, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+		VTSessionSetProperty(s, kVTCompressionPropertyKey_RealTime, opt("nort") ? kCFBooleanFalse : kCFBooleanTrue);
+		if (opt("noreorder"))
+			printf("vtenc: no reordering: %d\n", (int)VTSessionSetProperty(s, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse));
+		if (opt("fast")) {
+			printf("vtenc: speed over quality: %d, quality: %d\n",
+			    (int)VTSessionSetProperty(s, CFSTR("PrioritizeEncodingSpeedOverQuality"), kCFBooleanTrue),
+			    (int)VTSessionSetProperty(s, kVTCompressionPropertyKey_Quality, (__bridge CFNumberRef)@0.25));
+		}
+		if (opt("baseline"))
+			printf("vtenc: baseline: %d\n", (int)VTSessionSetProperty(s, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Baseline_AutoLevel));
+		if (opt("gop"))
+			printf("vtenc: keyframe interval: %d\n", (int)VTSessionSetProperty(s, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFNumberRef)@(atoi(opt("gop")))));
 		VTSessionSetProperty(s, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFNumberRef)@30);
 		VTSessionSetProperty(s, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFNumberRef)@(w * h * 4));
 		VTCompressionSessionPrepareToEncodeFrames(s);
@@ -123,6 +195,10 @@ int main(int argc, char **argv)
 		if (path) samples = [NSMutableArray array];
 
 		CVPixelBufferPoolRef pool = VTCompressionSessionGetPixelBufferPool(s);
+		if (opt("sample")) {
+			pthread_t t;
+			pthread_create(&t, NULL, sampler, NULL);
+		}
 		double t0 = now();
 		for (int i = 0; i < n; i++) {
 			CVPixelBufferRef pb = NULL;
@@ -135,6 +211,10 @@ int main(int argc, char **argv)
 		}
 		VTCompressionSessionCompleteFrames(s, kCMTimeInvalid);
 		double dt = now() - t0;
+		struct rusage ru;
+		getrusage(RUSAGE_SELF, &ru);
+		double cpu = ru.ru_utime.tv_sec + ru.ru_utime.tv_usec / 1e6 + ru.ru_stime.tv_sec + ru.ru_stime.tv_usec / 1e6;
+		printf("vtenc: %.2f s wall, %.2f s CPU (%.1f cores busy)\n", dt, cpu, dt > 0 ? cpu / dt : 0);
 		printf("vtenc: %s encoder %s, hardware %s: %u of %d frames, %zu bytes, %.1f fps, first error %d\n", argv[1],
 		    enc ? CFStringGetCStringPtr(enc, kCFStringEncodingUTF8) : "?", hw == kCFBooleanTrue ? "yes" : "no", frames, n,
 		    bytes, dt > 0 ? frames / dt : 0, (int)firstErr);

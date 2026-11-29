@@ -1585,7 +1585,29 @@ Launch copies: MetalHello's 8 drawables at launch are all created in one 5 s win
   1; `kbpass unlock 1111` -> wrong (1 failed); 1234 typed on the lock screen's keyboard -> SpringBoard sel 9 ok,
   home screen. `kbpass clear 1234` -> state 3.
 
-Next: the black grid on a new library; rear focus; Settings' passcode set path.
+- mem14's pulled ring: MKB_INIT gets 0xe00002f0 from get system, "Loading System KeyBag", load bag (64 bytes, v2):
+  passcode restored, locked; then set system (5).
+
+**Video encode with iOS's own encoders (mem15-17, 2026-11-29).** iOS 16.7 ships two software encoders that are
+never registered: `HEVCVideoEncoder_CreateInstance` (VCPHEVC.videocodec, already used by bluecam for HEIC) and
+`H264VideoEncoder_CreateInstance`, exported by VideoProcessing.framework (FaceTime's `h264.rtvc` encoder, JVTLib;
+H264SW.videocodec's `VCPAVCRegisterEncoder` is an empty stub). No OpenH264 needed if they work. bluecam now
+registers both in mediaserverd; `tools/camera/vtenc` registers either and encodes synthetic NV12 frames.
+- HEVC: 60 of 60 frames at 1280x720, the MP4 decodes in full with vtdec. But 1.2-2.4 fps (640x480 2.4, 720p 1.5).
+- H.264: stops after 2 frames (41 with `noreorder`, 11 at 640x480) with -8969 (codecBadDataErr), then -12912.
+  Baseline profile and real time off: no change.
+- The time is not CPU. VideoToolbox runs the session remotely (`VTCompressionSessionRemote_EncodeFrame` ->
+  `FigSemaphoreWaitRelative(sem, -1)` after `VTCompressionSessionRemoteClient_EncodeFrame`; the server is
+  mediaserverd's com.apple.coremedia.compressionsession). Over an encode: vtenc 0.01 cores, mediaserverd 0.01,
+  nothing else above 0.3 (backboardd's usual 0.27). `tools/bluerun/tsample` (another process's thread stacks
+  via task_for_pid) on every process: none has VideoToolbox on a stack except vtenc. So each frame waits about
+  0.5 s on something that is neither computing nor in VideoToolbox code: a wakeup or a timeout, not encoder speed.
+  `tools/bluerun/topcpu` lists per-process CPU over an interval.
+- Link: mem15 and mem16 lost the bluesh link (no ping; phone kept running, watchdog returned it to recovery);
+  the Mac also idle-slept on battery during long waits. Boot scripts now run `caffeinate -i`.
+
+Next: find the 0.5 s per-frame wait (encode in-process, or trace mediaserverd's XPC/IOSurface path); H.264's
+codecBadDataErr; Camera video mode. The black grid on a new library; rear focus; Settings' passcode set path.
 
 **Video decode (vtdec, `tools/camera/vtdec`, mem9).** 10 s ffmpeg test clips through `VTDecompressionSession`
 (AVAssetReader samples, NV12 IOSurface output). Both codecs decode; the session reports no hardware decoder

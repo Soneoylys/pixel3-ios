@@ -48,3 +48,9 @@ ENTITLEMENTS=kbpass.ent sign out/kbpass
 xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -O2 -Wall -Wextra -dynamiclib -install_name /usr/lib/blf.dylib \
 	-o out/blf.dylib blf.c
 sign out/blf.dylib
+# tsample: sample another process's thread stacks (tools/bluerun/tsample.c)
+xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -O2 -Wall -o out/tsample tsample.c
+ENTITLEMENTS=tsample.ent sign out/tsample
+# topcpu: per-process CPU over an interval (tools/bluerun/topcpu.c)
+xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -O2 -o out/topcpu topcpu.c
+sign out/topcpu
