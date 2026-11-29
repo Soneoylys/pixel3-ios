@@ -39,7 +39,7 @@ def apply(tree, directory, number, moved=None, exclude=None, only=None):
     content = patch.read_text(encoding='utf-8', errors='surrogateescape')
     section = r'^diff --git ' if re.search(r'^diff --git ', content, re.MULTILINE) else r'^--- '
     for diff in re.split(f'(?={section})', content, flags=re.MULTILINE)[1:]:
-        name, = re.findall(r'^\+\+\+ b/(.+)$', diff, flags=re.MULTILINE)
+        name, = re.findall(r'^\+\+\+ b/([^\n\t]+)', diff, flags=re.MULTILINE)
         if name == exclude or (only and name != only):
             continue
         if name not in moved:
@@ -462,6 +462,24 @@ def stage_backlight(tree):
         apply(tree, board, number)
 
 
+def stage_display_timing(tree):
+    board = REPO / 'xnu' / 'patches'
+    fb = 'iokit/Kernel/arm/SweetFramebuffer.cpp'
+    gpu = 'iokit/Kernel/arm/BlueGPUUserClient.cpp'
+    apply(tree, board, '0218')
+    # Trace the existing latch and submit paths while retaining their checks.
+    hunks = apply(tree, board, '0219', {fb: (1,), gpu: (1,)})
+    anchor = '\t\t\t(void)blue_dpu_flip_settle();   /* 0157: maybe the buffer a pending flip replaces */\n'
+    edit(tree, gpu, anchor, additions(hunks[gpu][0]))
+    anchor = 'AppleCLCD::showSwap(const uint8_t *rec)\n{\n\tif (!fFlip || !swapFlip(rec)) {\n'
+    edit(tree, fb, anchor,
+         'AppleCLCD::showSwap(const uint8_t *rec)\n{\n'
+         '\tbool flipped = fFlip && swapFlip(rec);\n' + additions(hunks[fb][0]) +
+         '\tif (!flipped) {\n')
+    for number in ('0220', '0221', '0222', '0223'):
+        apply(tree, board, number)
+
+
 def stage(tree, sweet, hfs=None, target_header=None):
     require_pin(tree, XNU)
     require_pin(sweet, SWEET)
@@ -544,7 +562,7 @@ def stage(tree, sweet, hfs=None, target_header=None):
     stage_display_console(tree, source)
     stage_adreno(tree)
     stage_backlight(tree)
-    apply(tree, REPO / 'xnu' / 'patches', '0218')
+    stage_display_timing(tree)
     git(tree, 'diff', '--check', check=True)
 
 
