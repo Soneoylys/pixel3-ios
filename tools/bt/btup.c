@@ -234,7 +234,7 @@ static int download(const char *what, const uint8_t *b, size_t n, int mode)
 /* ---- bridge ---- */
 
 static int bfd = -1;
-static unsigned long n_host, n_ctrl, n_fixed, n_local, n_ibs, n_stray;
+static unsigned long n_host, n_ctrl, n_fixed, n_local, n_ibs, n_stray, n_inq, n_inq_res, n_conn_req;
 static uint16_t last_op;
 static uint8_t last_sub;
 static int logged;
@@ -244,7 +244,9 @@ static void blog(const char *dir, const uint8_t *b, size_t n)
 {
 	static int adv;
 	int is_adv = n > 3 && b[0] == 0x04 && b[1] == 0x3e && (b[3] == 0x02 || b[3] == 0x0d);
-	if (is_adv ? adv++ < 20 : logged++ < 2000)
+	/* discovery and connection events: always (inquiry result, with RSSI, extended; connection request/complete) */
+	int keep = n > 1 && b[0] == 0x04 && (b[1] == 0x02 || b[1] == 0x22 || b[1] == 0x2f || b[1] == 0x03 || b[1] == 0x04);
+	if (keep || (is_adv ? adv++ < 20 : logged++ < 2000))
 		hex(dir, b, n);
 }
 
@@ -284,6 +286,7 @@ static void host_pkt(uint8_t *b, size_t n)
 	if (b[0] == 0x01) {
 		uint16_t op = (uint16_t)(b[1] | b[2] << 8);
 		last_op = op;
+		if (op == 0x0401) n_inq++;
 		last_sub = b[3] ? b[4] : 0;
 		if (op == 0x0c5b) { local_cc(op, 0x00, 0); return; }
 		if (op == 0xfd48) { local_cc(op, 0x01, 0); return; }
@@ -310,6 +313,8 @@ static size_t h4_len(const uint8_t *b, size_t n);
 static void ctrl_pkt(uint8_t *b, size_t n)
 {
 	n_ctrl++;
+	if (b[0] == 0x04 && (b[1] == 0x02 || b[1] == 0x22 || b[1] == 0x2f)) n_inq_res++;
+	if (b[0] == 0x04 && b[1] == 0x04) n_conn_req++;
 	blog("ctrl <", b, n);
 	if (b[0] == 0x04 && b[1] == 0x0e && n >= 7) {
 		uint16_t op = (uint16_t)(b[4] | b[5] << 8);
@@ -430,7 +435,8 @@ static int bridge(void)
 		if (now() > t_stat) {
 			t_stat = now() + 60;
 			printf("btup: bridge: %lu host packets, %lu controller packets, %lu local answers, %lu fixed, %lu IBS, "
-			    "%lu stray bytes\n", n_host, n_ctrl, n_local, n_fixed, n_ibs, n_stray);
+			    "%lu stray bytes, %lu inquiries, %lu inquiry results, %lu connection requests\n", n_host, n_ctrl,
+			    n_local, n_fixed, n_ibs, n_stray, n_inq, n_inq_res, n_conn_req);
 		}
 		if (!busy) usleep(2000);
 	}
