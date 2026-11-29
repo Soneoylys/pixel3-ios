@@ -115,6 +115,12 @@ def use_public_arm64_sources(tree, source):
     anchor = '\tint options), ARM_FORCE_FAST_FAULT_INDEX);\n\n'
     edit(tree, pmap, anchor,
          anchor + 'MARK_AS_PMAP_TEXT static void pmap_phys_write_disable(vm_address_t va);\n\n')
+    # Match the callers' feature guards, as in UniXNU non-apple-iommu-bootstrap.
+    guard = 'PMAP_CS_PPL_MONITOR || PMAP_CS_INCLUDE_CODE_SIGNING'
+    anchor = 'MARK_AS_PMAP_TEXT static inline void\npmap_cs_lockdown_pages('
+    edit(tree, pmap, anchor, f'#if {guard}\n' + anchor)
+    anchor = '\n/**\n * Perform basic validation checks on the destination only'
+    edit(tree, pmap, anchor, f'#endif /* {guard} */\n' + anchor)
     # Keep the diagnostics on the public pmap path using the available PTE.
     for reason in ('ppnum 0x%x locked down, cannot be owned', 'attempt to compress ppnum 0x%x owned'):
         anchor = (f'panic("pmap_page_protect: {reason} by iommu %p, pve_p=%p",\n'
