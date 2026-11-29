@@ -55,7 +55,8 @@ For a Darwin 24 Blueline kernel, select its `boot_args` layout explicitly:
 
 ```sh
 python3 tools/mkpayload.py work/kernel-ipados18 work/blueline-j171ap.adt \
-    work/payload-ipados18.bin --boot-args ipados18
+    work/payload-ipados18.bin --boot-args ipados18 \
+    --cmdline 'debug=0xc serial=3 cpus=1 keepsyms=1 rd=ufsroot0'
 ```
 
 The stock donor kernel serves as an ABI reference. The payload expects an XNU
@@ -95,6 +96,8 @@ Non-BGRA surfaces keep their requested row stride. With local firmware
 prepared by `tools/fetch-gpu-fw.sh`, pass `--gpu-fw` to the donor
 ADT command to use the same GMU, SQE and ZAP checks as the iOS 16 tools.
 The GPU pool uses the upstream carve-out below the kernel's DRAM range.
+The driver reuses the write-combined overflow buffer pool and carries
+IOSurface fences for user-pointer imports.
 The `bluegpu_dcvs=1` boot argument enables the upstream GPU clock worker
 and touch and key boost. The display stack also carries the upstream
 brightness service and cached CPU composition for overlapping layers.
