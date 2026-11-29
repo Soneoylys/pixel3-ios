@@ -572,6 +572,31 @@ def stage_power_sensors(tree):
     apply(tree, board, '0245')
 
 
+def stage_wifi(tree):
+    board = REPO / 'xnu' / 'patches'
+    bsd_files = 'bsd/conf/files'
+    ufs = 'bsd/dev/sweet_ufs.c'
+    apply(tree, board, '0134', {bsd_files: (0,), ufs: (0, 1)})
+    anchor = 'extern void blueline_gpu_probe(void);\n'
+    edit(tree, ufs, anchor, anchor + 'extern void blueline_wifi_probe(void);\n')
+    anchor = '\tblueline_gpu_probe();\n'
+    edit(tree, ufs, anchor, anchor + '\tblueline_wifi_probe();\n')
+    # The SCM transport is shared with LMh. Apply the radio and transport
+    # parts here, where the physical modem firmware reads start from UFS.
+    apply(tree, board, '0143', {bsd_files: (0,)}, exclude='bsd/dev/blueline_cpufreq.c')
+    edit(tree, bsd_files, ufs,
+         'bsd/dev/blueline_wifi.c\t\tstandard\nbsd/dev/blueline_scm.c\t\tstandard\n' + ufs)
+    for number in ('0149', '0165', '0166', '0167', '0168', '0172'):
+        apply(tree, board, number)
+    # Link the radio, BSD en0 and the original Apple80211 IOService bridge.
+    hunks = apply(tree, board, '0173', {bsd_files: (0,), FILES: (0,)})
+    edit(tree, bsd_files, ufs, additions(hunks[bsd_files][0]) + ufs)
+    anchor = '# tightbeamc generated'
+    edit(tree, FILES, anchor, additions(hunks[FILES][0]) + '\n' + anchor)
+    apply(tree, board, '0183')
+    apply(tree, board, '0248', only='bsd/dev/blueline_wifi.c')
+
+
 def stage(tree, sweet, hfs=None, target_header=None):
     require_pin(tree, XNU)
     require_pin(sweet, SWEET)
@@ -664,6 +689,7 @@ def stage(tree, sweet, hfs=None, target_header=None):
     stage_display_timing(tree)
     stage_display_layers(tree)
     stage_power_sensors(tree)
+    stage_wifi(tree)
     git(tree, 'diff', '--check', check=True)
 
 

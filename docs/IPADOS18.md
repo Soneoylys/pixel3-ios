@@ -90,6 +90,12 @@ The power sensor path uses the upstream PM8998 RTC, PMI8998 and MAX1720x
 fuel-gauge readings, and the TSENS and PM8998 board thermal HID services.
 The platform expert reads the product and target names from the donor tree.
 
+The Wi-Fi path reuses the upstream modem firmware boot, GLINK/QRTR, RMTFS,
+WLFW, radio and en0/Apple80211 services. Supply the Pixel vendor firmware
+with `--wlan-fw DIR` when generating the donor ADT. The upstream radio
+arguments are `bluewifi=6 bluewifi_step=4 bluewifi_watch=0`. The firmware
+path and iPadOS 18 Settings integration are pending device verification.
+
 The Adreno staging path carries the iOS 16 GMU, RPMh, SMMU, GPU memory
 and submission code through the DPU display path. It includes SwapWait
 completion tracking, the upstream fence-driven flip thread, IOSurface
