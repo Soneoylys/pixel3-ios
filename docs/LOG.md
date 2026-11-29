@@ -1645,6 +1645,11 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
 - mem28 (Settings > Bluetooth open): classic discovery runs: Write Scan Enable 3 (discoverable), 30 Inquiry
   commands, 28 Inquiry Complete (status 0), no inquiry results (no discoverable classic device nearby). Pairing
   needs a device in pairing mode.
+- mem30: `btup --probe` (no bluetoothd, Bluetooth launchd jobs off): Remote Name Request to nearby paired
+  devices returned their names (a Mac in 0.5 s, a phone in 2.3 s; devices away or in their case: Page Timeout), so
+  BR/EDR paging works. Inquiry: nothing until the Mac's Bluetooth pane was open (discoverable), then one result at
+  -54 dBm, the Mac. The empty list before meant nothing nearby was discoverable.
+- mem31: Settings > Bluetooth lists the Mac under DEVICES (10 inquiry results in the scan).
 
 **Bluetooth: bluetoothd on the WCN3990 (0257, `btup --bridge`, mem21-22).** Ported from ios-redfin (MIT): the
 kernel control com.apple.uart.bluetooth + /dev/cu.bluetooth piped to /dev/btbridge, bluetooth/marconi-bt nubs and an

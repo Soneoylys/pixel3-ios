@@ -161,6 +161,50 @@ static int cmd(uint16_t op, const uint8_t *p, uint8_t n, int vendor_ok, uint8_t 
 	return -1;
 }
 
+/* --probe [AA:BB:CC:DD:EE:FF ...]: classic BR/EDR check without bluetoothd. Remote Name Request to each address
+   (a phone with Bluetooth on answers a page even when not discoverable), then a 10 s general inquiry. */
+static int probe(int n, char **addrs)
+{
+	uint8_t ev[260];
+	static const uint8_t mask[8] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x3f }, mode = 1, scan = 3;
+	cmd(0x0c01, mask, 8, 0, ev, 1.0, 0);
+	cmd(0x0c45, &mode, 1, 0, ev, 1.0, 0);
+	cmd(0x0c1a, &scan, 1, 0, ev, 1.0, 1);
+	for (int i = 0; i < n; i++) {
+		unsigned a[6];
+		if (sscanf(addrs[i], "%x:%x:%x:%x:%x:%x", &a[0], &a[1], &a[2], &a[3], &a[4], &a[5]) != 6) continue;
+		uint8_t p[10] = { (uint8_t)a[5], (uint8_t)a[4], (uint8_t)a[3], (uint8_t)a[2], (uint8_t)a[1], (uint8_t)a[0], 0x01, 0, 0, 0 };
+		double t0 = now();
+		if (cmd(0x0419, p, 10, 0, ev, 1.0, 1)) continue;
+		int done = 0;
+		while (!done && now() < t0 + 15 && event(ev, t0 + 15 - now())) {
+			if (ev[0] == 0x07) {
+				char name[249] = "";
+				if (ev[1] > 7) { memcpy(name, ev + 9, ev[1] - 7 < 248 ? ev[1] - 7 : 248); name[248] = 0; }
+				printf("btup: probe: name request %d: status %#x after %.1f s, name \"%s\"\n", i, ev[2], now() - t0, name);
+				done = 1;
+			} else hex("event", ev, 2u + ev[1]);
+		}
+		if (!done) printf("btup: probe: name request %d: no completion in 15 s\n", i);
+	}
+	static const uint8_t inq[5] = { 0x33, 0x8b, 0x9e, 0x08, 0x00 };
+	double t0 = now();
+	if (cmd(0x0401, inq, 5, 0, ev, 1.0, 1)) return 1;
+	unsigned found = 0;
+	while (now() < t0 + 14 && event(ev, t0 + 14 - now())) {
+		if (ev[0] == 0x01) { printf("btup: probe: inquiry complete, status %#x, %u results\n", ev[2], found); return 0; }
+		if (ev[0] == 0x02 || ev[0] == 0x22 || ev[0] == 0x2f) {
+			found++;
+			const uint8_t *b = ev + 3;
+			int c = ev[0] == 0x02 ? 9 : 8;	/* class of device: after the reserved bytes (2 in event 0x02, 1 otherwise) */
+			printf("btup: probe: inquiry result (event %#x) %02x:%02x:%02x:%02x:%02x:%02x class %02x%02x%02x rssi %d\n", ev[0],
+			    b[5], b[4], b[3], b[2], b[1], b[0], b[c + 2], b[c + 1], b[c], ev[0] == 0x02 ? 0 : (int8_t)b[13]);
+		} else hex("event", ev, 2u + ev[1]);
+	}
+	printf("btup: probe: no inquiry complete, %u results\n", found);
+	return 0;
+}
+
 static void drain(double secs)
 {
 	uint8_t ev[260];
@@ -448,6 +492,9 @@ int main(int argc, char **argv)
 {
 	int restart = argc > 1 && !strcmp(argv[1], "--restart");
 	int br = restart || (argc > 1 && !strcmp(argv[1], "--bridge"));
+	int probe_n = -1;
+	char **probe_a = NULL;
+	if (argc > 1 && !strcmp(argv[1], "--probe")) { probe_n = argc - 2; probe_a = argv + 2; argc = 1; }
 	if (br) { argc--; argv++; }
 	if (restart) {
 		FILE *pf = fopen(READY, "r");
@@ -519,5 +566,6 @@ int main(int argc, char **argv)
 		    ev[12] | ev[13] << 8, ev[10] | ev[11] << 8);
 	drain(0.2);
 	printf("btup: done\n");
+	if (probe_n >= 0) return probe(probe_n, probe_a);
 	return br ? bridge() : 0;
 }
