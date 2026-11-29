@@ -175,6 +175,18 @@ iOS 16.7 (20H392) bluetoothd strings show two transports:
   TTY path (`/dev/cu.bluetooth`, a plain character device or IOSerialFamily BSD node) is less kernel work than a
   Skywalk nexus; disassembling the selector around "Device supports Skywalk Path" is the next step.
 
+## Result: first milestone (0255, `bluebt=1`, mem19, 2026-11-29)
+Worked on the first boot. RCG 0x17754 had DFS off (DFSR 0x8020) and CFG 0x100000; programmed directly to 7.3728 MHz
+(CFG 0x2601), branch on. GPIO 45-48 were GPIO function before (cfg 0x1/0x1/0x3/0x1). SE6: firmware 0x20a (protocol
+2, UART), IF_DISABLE 0 (FIFO usable), HW_PARAM 0x20202864/0x20204900 (RX FIFO 32 words), QUP 0x10010000 (v1.1,
+oversampling 32). After the pulses, CTS clear to send, and:
+- version read -> `04 FF 0E 00 02 0A000000 0100 0102 14020140`: product 0x0a, patch 0x0001, ROM 0x0201, SoC
+  0x40010214 (firmware crbtfw21.tlv / crnv21.bin), then a Command Complete with opcode 0x0000 (as Linux expects
+  for WCN3990).
+- HCI Reset -> `04 0E 04 01 03 0C 00`.
+- Read Local Version -> `04 0E 0C 01 01 10 00 08 0000 08 1D00 ...`: HCI 0x08 (4.2), LMP 0x08, Qualcomm (0x001D).
+The probe's reads stop at a byte count, so replies spill into the next read; the next step needs an H4 parser.
+
 ## 5. Recommended first milestone
 **"Version read + HCI Reset + Read Local Version over UART6 from a kernel test, at 115200, no firmware."**
 Most of WCN3990's ROM answers HCI without the patch (Linux sends the 0xFC00/0x19 version read before any

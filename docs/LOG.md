@@ -1626,6 +1626,18 @@ calling process instead of mediaserverd. vtenc `inproc`:
 So: H.264 at 640x480 is a usable recording path today (Camera records in mediaserverd, which runs the encoder
 in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p speed.
 
+**Bluetooth: first HCI exchange (0255, `bluebt=1`, mem19).** A polled kernel thread 20 s after boot: RPMh votes
+(L7a, L17a, L25a, RF_CLK2, as Wi-Fi), GCC votes (wrapper 0 AHB/core, SE6 bit 16), SE6 RCG to 7.3728 MHz (DFS was
+off), GPIO 45-48 to qup6, SE6 FIFO UART 8N1 (firmware protocol 2, FIFO enabled, QUP v1.1), power pulses 0xC0 at 2400 /
+0xFC at 115200, then flow control on. Replies:
+- version read (`01 00 FC 01 19`): product 0x0a, patch 0x0001, ROM 0x0201, SoC 0x40010214 (crbtfw21.tlv), plus a
+  Command Complete with opcode 0.
+- HCI Reset: Command Complete, status 0.
+- Read Local Version: HCI 4.2 (0x08), LMP 0x08, manufacturer 0x001D (Qualcomm).
+The probe reads a fixed byte count per command, so replies run over into the next read. Next: an H4 parser, 3 Mbaud
+(0xFC48 and RCG to 96 MHz), rampatch + NVM download, BD_ADDR, IRQ (SPI 607), then the iOS 16 bluetoothd transport.
+Full register values in docs/bluetooth.md.
+
 **Video decode (vtdec, `tools/camera/vtdec`, mem9).** 10 s ffmpeg test clips through `VTDecompressionSession`
 (AVAssetReader samples, NV12 IOSurface output). Both codecs decode; the session reports no hardware decoder
 (`UsingHardwareAcceleratedVideoDecoder`: -12900, not supported). Synchronous: H.264 1080p 10.8 fps, 720p 17.2 fps,
