@@ -603,6 +603,22 @@ def stage_wifi(tree):
     apply(tree, board, '0248', only='bsd/dev/blueline_wifi.c')
 
 
+def stage_cpu_scaling(tree):
+    board = REPO / 'xnu' / 'patches'
+    recount = 'osfmk/kern/recount.c'
+    hid = 'iokit/Kernel/arm/hid/SweetHID.cpp'
+    apply(tree, board, '0139')
+    apply(tree, board, '0143', only='bsd/dev/blueline_cpufreq.c')
+    hunks = apply(tree, board, '0200', {recount: (0,), hid: (2,)})
+    # Darwin 24 has an interrupt-duration accessor after the idle-time code.
+    anchor = 'uint64_t\nrecount_current_processor_interrupt_duration_mach(void)\n'
+    edit(tree, recount, anchor, additions(hunks[recount][0]) + anchor)
+    # Keep the upstream key boost beside the GPU boost on the real HID path.
+    anchor = '\tblue_gpu_core_input();\t/* 0198 */\n\tif (gSweetButtons'
+    edit(tree, hid, anchor, '\tblue_gpu_core_input();\t/* 0198 */\n' +
+         additions(hunks[hid][0]) + '\tif (gSweetButtons')
+
+
 def stage(tree, sweet, hfs=None, target_header=None):
     require_pin(tree, XNU)
     require_pin(sweet, SWEET)
@@ -698,6 +714,7 @@ def stage(tree, sweet, hfs=None, target_header=None):
     stage_display_layers(tree)
     stage_power_sensors(tree)
     stage_wifi(tree)
+    stage_cpu_scaling(tree)
     git(tree, 'diff', '--check', check=True)
 
 
