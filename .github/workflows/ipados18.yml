@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: ipados18-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 env:
   DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
@@ -34,17 +34,13 @@ jobs:
         run: p2-shim/test/run-qemu.sh 'testkernel ok' ipados18
 
   darwin24:
-    name: Build Darwin 24 (${{ matrix.machine }})
+    name: Build the Darwin 24 Blueline kernel
     runs-on: macos-15
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        machine: [VMAPPLE, SWEET]
     env:
       MACOS_VERSION: '15.6'
       KERNEL_CONFIG: DEVELOPMENT
-      MACHINE_CONFIG: ${{ matrix.machine }}
+      MACHINE_CONFIG: SWEET
       DXB_SHA: 663906528d1cd5ea8fde7de6f16de73db9511549
       XNU_SHA: 43a90889846e00bfb5cf1d255cdc0a701a1e05a4
       SWEET_SHA: 4c7cc91ea672b3ec539ad1d45f5c96784aa43f25
@@ -52,7 +48,6 @@ jobs:
       KDK_SHA256: 3bb6e83abbd5514c2b0ff3be56915ab6c7b18ed358a0db00063581c192b86d4d
     steps:
       - uses: actions/checkout@v4
-        if: matrix.machine == 'SWEET'
       - name: Fetch the build scripts and public XNU
         working-directory: ${{ runner.temp }}
         run: |
@@ -62,8 +57,7 @@ jobs:
           git init -q dxb/xnu
           git -C dxb/xnu fetch -q --depth 1 https://github.com/apple-oss-distributions/xnu "$XNU_SHA"
           git -C dxb/xnu checkout -q --detach FETCH_HEAD
-      - name: Stage the iOS 16 Pixel 3 CPU path
-        if: matrix.machine == 'SWEET'
+      - name: Stage the iOS 16 Pixel 3 hardware paths
         working-directory: ${{ runner.temp }}
         run: |
           git init -q sweet
@@ -108,5 +102,11 @@ jobs:
           build_libplatform
           build_libdispatch
           build_xnu
-          machine=$(printf '%s' "$MACHINE_CONFIG" | tr '[:upper:]' '[:lower:]')
-          shasum -a 256 "build/xnu.obj/kernel.development.$machine"
+          kernel=build/xnu.obj/kernel.development.sweet
+          test "$(lipo -archs "$kernel")" = arm64
+          shasum -a 256 "$kernel"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blueline-darwin24-development
+          path: ${{ runner.temp }}/dxb/build/xnu.obj/kernel.development.sweet
+          if-no-files-found: error

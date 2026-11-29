@@ -75,6 +75,9 @@ def pixel_adt(path, cpus):
     # The shared iOS 16 generator supplies its own boot policy. The donor ADT
     # is for hardware bring-up and does not supply an iOS 18 boot policy.
     chosen.children.remove(chosen.child('asmb'))
+    fbcon = root.child('sweet-fbcon')
+    fbcon.set('compatible', adt.strs('sweet,fbcon'))
+    root.child('defaults').set('serial-device', fbcon.get('AAPL,phandle'))
     width, height = mkadt.CANVAS
     root.child('arm-io').children.append(adt.Node('disp0', {
         'device_type': adt.strs('display-subsystem'),
