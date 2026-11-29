@@ -86,6 +86,10 @@ path run through the upstream HID event services, including board polling
 fallback, edge gestures and the TLMM interrupt. Source staging is verified.
 The Darwin 24 compile and iPadOS 18 runtime ABI still need validation.
 
+The power sensor path uses the upstream PM8998 RTC, PMI8998 and MAX1720x
+fuel-gauge readings, and the TSENS and PM8998 board thermal HID services.
+The platform expert reads the product and target names from the donor tree.
+
 The Adreno staging path carries the iOS 16 GMU, RPMh, SMMU, GPU memory
 and submission code through the DPU display path. It includes SwapWait
 completion tracking, the upstream fence-driven flip thread, IOSurface

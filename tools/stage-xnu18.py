@@ -547,6 +547,43 @@ def stage_display_layers(tree):
     apply(tree, board, '0234')
 
 
+def stage_power_sensors(tree):
+    board = REPO / 'xnu' / 'patches'
+    catalog = 'iokit/KernelConfigTables.cpp'
+    keys = 'bsd/dev/blueline_keys.c'
+    platform = 'iokit/Kernel/arm/SweetPlatformExpert.cpp'
+    thermal = 'iokit/Kernel/arm/hid/BlueThermal.cpp'
+    catalog_anchor = "#endif\n    \"   {\"\n    \"     'IOClass'         = IOPanicPlatform;\""
+    files_anchor = '# tightbeamc generated'
+
+    hunks = apply(tree, board, '0119', {catalog: (0,), FILES: (0,)})
+    edit(tree, catalog, catalog_anchor, additions(hunks[catalog][0]) + catalog_anchor)
+    edit(tree, FILES, files_anchor, additions(hunks[FILES][0]) + '\n' + files_anchor)
+    # Carry the PMIC bus, RTC and both fuel-gauge paths together.
+    apply(tree, board, '0120')
+    apply(tree, board, '0127', only=keys)
+    hunks = apply(tree, board, '0129', {platform: (1,)})
+    decls, rtc = additions(hunks[platform][0]).split('#endif\n', 1)
+    anchor = '\tconst char *excludeList(void) APPLE_KEXT_OVERRIDE;\n'
+    edit(tree, platform, anchor, anchor + decls + '#endif\n')
+    anchor = 'bool\nSweetPlatformExpert::start(IOService *provider)\n'
+    edit(tree, platform, anchor, rtc + anchor)
+    for number in ('0130', '0141'):
+        apply(tree, board, number)
+    for number in ('0197', '0213'):
+        apply(tree, board, number, only=keys)
+    hunks = apply(tree, board, '0235', {catalog: (0,), FILES: (0,)})
+    edit(tree, catalog, catalog_anchor, additions(hunks[catalog][0]) + catalog_anchor)
+    edit(tree, FILES, files_anchor, additions(hunks[FILES][0]) + '\n' + files_anchor)
+    apply(tree, board, '0237')
+    # The shared SPMI observer reads at most four bytes at a time.
+    anchor = 'blueline_spmi_read_sid(0, BLUE_ADC + BLUE_ADC_DIG_PARAM, b, 5)'
+    edit(tree, thermal, anchor, 'blueline_spmi_read_sid(0, BLUE_ADC + BLUE_ADC_DIG_PARAM, b, 4) ||\n'
+         '\t    blueline_spmi_read_sid(0, BLUE_ADC + BLUE_ADC_DIG_PARAM + 4, b + 4, 1)')
+    apply(tree, board, '0239', only=thermal)
+    apply(tree, board, '0245')
+
+
 def stage(tree, sweet, hfs=None, target_header=None):
     require_pin(tree, XNU)
     require_pin(sweet, SWEET)
@@ -579,6 +616,11 @@ def stage(tree, sweet, hfs=None, target_header=None):
          '#include <arm/rtclock.h>\n#include <arm/machine_cpu.h>\n')
 
     apply(tree, source, '0016', {FILES: (0,)})
+    # Use the stock product and target lookup on the supplied donor tree.
+    platform = 'iokit/Kernel/arm/SweetPlatformExpert.cpp'
+    for stock, method in (('sweet', 'getTargetName'), ('Redmi Note 10 Pro', 'getProductName')):
+        edit(tree, platform, f'\tstrlcpy(name, "{stock}", (size_t)maxLength);\n\treturn true;\n',
+             f'\treturn IODTPlatformExpert::{method}(name, maxLength);\n')
     apply(tree, source, '0017')
     apply(tree, source, '0018', {FILES: (0,)})
     edit(tree, FILES, '# tightbeamc generated',
@@ -633,6 +675,7 @@ def stage(tree, sweet, hfs=None, target_header=None):
         apply(tree, REPO / 'xnu' / 'patches', number)
     stage_display_timing(tree)
     stage_display_layers(tree)
+    stage_power_sensors(tree)
     git(tree, 'diff', '--check', check=True)
 
 
