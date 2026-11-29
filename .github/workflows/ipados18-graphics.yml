@@ -1,0 +1,59 @@
+name: iPadOS 18 graphics userland
+
+on:
+  push:
+    branches: [codex/ipados18]
+    paths:
+      - .github/workflows/ipados18-graphics.yml
+      - gpu/mesa-ios/**
+      - gpu/metal/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  graphics:
+    name: Build Turnip and BlueMetal for arm64
+    runs-on: macos-15
+    timeout-minutes: 50
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      UNIXNU_SHA: 2fb08828e6dcc0d1a5ac95dae74bc5cea7f61a7e
+      M2V_SHA: 46e7cc96a284150bdf19b4a6a7890b0a8bc0ef71
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the upstream graphics sources and tools
+        run: |
+          uni=work/ref/UniXNU
+          git init -q "$uni"
+          git -C "$uni" fetch -q --depth 1 https://github.com/UniXNU/UniXNU.git "$UNIXNU_SHA"
+          git -C "$uni" checkout -q --detach FETCH_HEAD
+          git -C "$uni" submodule update --init --depth 1 drivers/AdrenoMetal drivers/Adreno740 kits/AdrenoPM4
+          translator="$uni/.cache/gpu-reference/metal2vulkan"
+          git init -q "$translator"
+          git -C "$translator" fetch -q --depth 1 https://github.com/UniXNU/metal2vulkan.git "$M2V_SHA"
+          git -C "$translator" checkout -q --detach FETCH_HEAD
+          brew install bison flex rustup
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
+          "$(brew --prefix rustup)/bin/rustup" toolchain install 1.98.0 --profile minimal --target aarch64-apple-ios
+      - name: Build Mesa on the Blueline GPU ABI
+        run: VK=1 PYTHON="$(command -v python3)" gpu/mesa-ios/build-mesa-ios.sh
+      - name: Build the Metal plugin and frontend
+        run: |
+          gpu/metal/build-metal.sh
+          for binary in gpu/mesa-ios/out/bluegl.dylib gpu/mesa-ios/out/bluevk.dylib \
+                        gpu/metal/out/bluemetal.dylib gpu/metal/out/BlueMetal.bundle/BlueMetal; do
+            test "$(lipo -archs "$binary")" = arm64
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blueline-ipados18-graphics
+          path: |
+            gpu/mesa-ios/out/bluegl.dylib
+            gpu/mesa-ios/out/bluevk.dylib
+            gpu/metal/out/bluemetal.dylib
+            gpu/metal/out/BlueMetal.bundle
+          if-no-files-found: error
