@@ -39,12 +39,15 @@ The phone-layout feature flags still need validation in SpringBoard.
 
 The macOS root-image tool can assemble locally prepared OS, SystemOS and
 AppOS disk images into the Blueline HFS+ layout. This mode keeps the donor's
-build-specific settings. Prepare plain disk images for the AEA-wrapped
-members with their matching restore keys. Use the AppOS member directly
-when it is already a disk image. [ipsw AEA guide](https://blacktop.github.io/ipsw/docs/guides/aea/)
+build-specific settings. The donor tool selects the three image members
+from the J171AP erase-install identity and uses `ipsw` to prepare the
+AEA-wrapped images. The 22H390 OS, SystemOS and AppOS all mount as UDIF
+images on macOS. [ipsw AEA guide](https://blacktop.github.io/ipsw/docs/guides/aea/)
 
 ```sh
-sudo tools/mkiosroot.sh --ipados18 OS.dmg SYSTEMOS.dmg APPOS.dmg work/ipados18-root.img
+python3 tools/ipados18-donor.py prepare-root path/to/iPad_10.2_18.7.12_22H390_Restore.ipsw work/root-inputs
+sudo tools/mkiosroot.sh --ipados18 work/root-inputs/OS.dmg work/root-inputs/SystemOS.dmg \
+    work/root-inputs/AppOS.dmg work/ipados18-root.img
 ```
 
 The donor image layout has yet to be verified with the full restore inputs.

@@ -39,7 +39,7 @@ if [[ $layout == ipados18 && ( $os == *.aea || $sysos == *.aea || $appos == *.ae
 	exit 2
 fi
 [[ $(id -u) == 0 ]] || { echo "run with sudo (owners must be preserved)" >&2; exit 1; }
-[[ ! -e $out ]] || { echo "refusing to overwrite $out" >&2; exit 1; }
+[[ ! -e $out && ! -L $out ]] || { echo "refusing to overwrite $out" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 RSYNC=$(command -v /opt/homebrew/bin/rsync || command -v rsync)
 "$RSYNC" --version | sed -n 1p	# not head: SIGPIPE + pipefail
@@ -51,6 +51,7 @@ cleanup() {
 		mount | grep -F " on $m (" >/dev/null && umount "$m" 2>/dev/null || true	# not grep -q: SIGPIPE + pipefail
 	done
 	for d in ${devs[@]+"${devs[@]}"}; do hdiutil detach -quiet "$d" 2>/dev/null || true; done
+	if [[ $layout == ipados18 ]]; then rm -f "$work/root.img"; fi
 	rmdir "$work"/* "$work" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -64,12 +65,26 @@ attach_ro() {	# IMAGE MOUNTPOINT [raw]
 	devs+=("$dev")
 }
 attach_ro "$os" "$work/os"
-attach_ro "$sysos" "$work/sysos" raw
-attach_ro "$appos" "$work/appos" raw
+dsc=System/Library/Caches/com.apple.dyld
+image=$out
+if [[ $layout == ipados18 ]]; then
+	# 22H390 ships UDIF images for both cryptexes.
+	attach_ro "$sysos" "$work/sysos"
+	attach_ro "$appos" "$work/appos"
+	[[ -f $work/os/System/Library/CoreServices/SystemVersion.plist &&
+	   -f $work/sysos/$dsc/dyld_shared_cache_arm64 ]] || {
+		echo "donor OS version plist or arm64 SystemOS shared cache missing" >&2
+		exit 1
+	}
+	image=$work/root.img
+else
+	attach_ro "$sysos" "$work/sysos" raw
+	attach_ro "$appos" "$work/appos" raw
+fi
 
 # The target: a raw image (byte for byte what goes on userdata).
-mkfile -n "$size" "$out"
-dev=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage "$out" | awk 'NR==1{print $1}')
+mkfile -n "$size" "$image"
+dev=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage "$image" | awk 'NR==1{print $1}')
 devs=("$dev" ${devs[@]+"${devs[@]}"})
 newfs_hfs -s -J -v iOSRoot "${dev/disk/rdisk}"
 mkdir -p "$work/root"
@@ -85,7 +100,6 @@ copy "$work/os" "$root"
 copy "$work/sysos" "$root/private/preboot/Cryptexes/OS"
 copy "$work/appos" "$root/private/preboot/Cryptexes/App"
 
-dsc=System/Library/Caches/com.apple.dyld
 mkdir -p "$root/$dsc"
 for f in "$root/private/preboot/Cryptexes/OS/$dsc"/*; do
 	ln "$f" "$root/$dsc/${f##*/}"
@@ -130,5 +144,13 @@ sync
 umount "$root"
 fsck_hfs -fn "$dev"
 # Hand the image to whoever ran sudo (it was created by root).
-[[ -n ${SUDO_USER:-} ]] && chown "$SUDO_USER" "$out" && chmod 0644 "$out"
+if [[ -n ${SUDO_USER:-} ]]; then
+	chown "$SUDO_USER" "$image"
+	chmod 0644 "$image"
+fi
+if [[ $layout == ipados18 ]]; then
+	hdiutil detach "$dev"
+	devs=("${devs[@]:1}")
+	python3 -c 'import os, sys; os.link(sys.argv[1], sys.argv[2])' "$image" "$out"
+fi
 echo "done: $out"

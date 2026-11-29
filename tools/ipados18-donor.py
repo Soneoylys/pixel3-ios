@@ -5,7 +5,9 @@ import argparse
 import plistlib
 import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 from pathlib import Path, PurePosixPath
 from zipfile import BadZipFile, ZipFile
 
@@ -17,6 +19,11 @@ BUILD = '22H390'
 MODEL = 'iPad7,11'
 BOARD = 'J171AP'
 COMPONENTS = ('DeviceTree', 'KernelCache', 'OS', 'Cryptex1,SystemOS', 'Cryptex1,AppOS')
+ROOT_IMAGES = {
+    'OS': 'OS.dmg',
+    'Cryptex1,SystemOS': 'SystemOS.dmg',
+    'Cryptex1,AppOS': 'AppOS.dmg',
+}
 
 
 def donor_components(archive):
@@ -70,6 +77,38 @@ def extract_ipsw(path, output):
             output.rmdir()
             raise
         return filenames
+
+
+def prepare_root_images(path, output, ipsw_tool):
+    with ZipFile(path) as archive:
+        paths = donor_components(archive)
+        output.mkdir()
+        created = []
+        try:
+            for component, name in ROOT_IMAGES.items():
+                member = paths[component]
+                wrapped = member.endswith('.dmg.aea')
+                if not wrapped and not member.endswith('.dmg'):
+                    raise ValueError(f'{component}: expected a DMG or AEA-wrapped DMG')
+                with tempfile.TemporaryDirectory(dir=output) as directory:
+                    scratch = Path(directory)
+                    prepared = scratch / name
+                    source = prepared.with_suffix('.dmg.aea') if wrapped else prepared
+                    with archive.open(member) as incoming, source.open('xb') as target:
+                        shutil.copyfileobj(incoming, target, length=1024 * 1024)
+                    if wrapped:
+                        subprocess.run([ipsw_tool, 'fw', 'aea', str(source), '--output', directory], check=True)
+                    if not prepared.stat().st_size:
+                        raise ValueError(f'{component}: empty disk image')
+                    destination = output / name
+                    prepared.rename(destination)
+                    created.append(destination)
+        except BaseException:
+            for image in created:
+                image.unlink()
+            output.rmdir()
+            raise
+    return created
 
 
 def pixel_adt(path, cpus, *, gmu=None, sqe=None, zap=None, wlan=None):
@@ -126,6 +165,10 @@ def main():
     extract = commands.add_parser('extract', help='extract the selected donor files into a new directory')
     extract.add_argument('ipsw', type=Path)
     extract.add_argument('output', type=Path)
+    prepare = commands.add_parser('prepare-root', help='prepare the three donor disk images')
+    prepare.add_argument('ipsw', type=Path)
+    prepare.add_argument('output', type=Path)
+    prepare.add_argument('--ipsw-tool', default='ipsw', help='restore image tool used for AEA members')
     tree = commands.add_parser('adt', help='build a Pixel 3 ADT from the extracted J171AP DeviceTree')
     tree.add_argument('donor_tree', type=Path)
     tree.add_argument('output', type=Path)
@@ -147,6 +190,9 @@ def main():
         elif args.command == 'extract':
             for component, name in extract_ipsw(args.ipsw, args.output).items():
                 print(f'{component}: {args.output / name}')
+        elif args.command == 'prepare-root':
+            for image in prepare_root_images(args.ipsw, args.output, args.ipsw_tool):
+                print(image)
         else:
             gmu = sqe = zap = None
             if args.gpu_fw:
@@ -159,7 +205,7 @@ def main():
             data = adt.serialize(pixel_adt(args.donor_tree, args.cpus, gmu=gmu, sqe=sqe, zap=zap, wlan=wlan))
             with args.output.open('xb') as output:
                 output.write(data)
-    except (OSError, ValueError, KeyError, BadZipFile, struct.error) as exc:
+    except (OSError, ValueError, KeyError, BadZipFile, struct.error, subprocess.CalledProcessError) as exc:
         parser.exit(1, f'{exc}\n')
 
 
