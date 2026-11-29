@@ -1,0 +1,59 @@
+name: iPadOS 18 donor root
+
+on:
+  push:
+    branches: [codex/ipados18]
+    paths:
+      - .github/workflows/ipados18-donor.yml
+      - tools/ipados18-donor.py
+      - tools/mkiosroot.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  assemble:
+    name: Assemble the 22H390 HFS+ root
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare the 22H390 donor images
+        env:
+          IPSW_URL: https://updates.cdn-apple.com/2026WinterFCS/97c69315-c496-45a3-9112-dca545d5188f/iPad_10.2_18.7.12_22H390_Restore.ipsw
+          IPSW_SHA256: 84e7149b6a6ee0762df4629697d2345fe94b12c6e59490ceaf88673544f35f51
+          TOOL_VERSION: '3.1.754'
+          TOOL_SHA256: 19c6c7825365659dffc2848cb64f9078b1f89217367a2a9bdaa2251b98c9a1cd
+        run: |
+          work="$RUNNER_TEMP/donor-root-22H390"
+          mkdir "$work"
+          cd "$work"
+          df -h .
+          archive="ipsw_${TOOL_VERSION}_macOS_arm64.tar.gz"
+          curl --fail --location --retry 3 --output "$archive" \
+            "https://github.com/blacktop/ipsw/releases/download/v${TOOL_VERSION}/$archive"
+          printf '%s  %s\n' "$TOOL_SHA256" "$archive" | shasum -a 256 --check
+          tar -xzf "$archive" ipsw
+          curl --fail --location --retry 3 --output donor.ipsw "$IPSW_URL"
+          printf '%s  donor.ipsw\n' "$IPSW_SHA256" | shasum -a 256 --check
+          python3 "$GITHUB_WORKSPACE/tools/ipados18-donor.py" prepare-root donor.ipsw inputs --ipsw-tool ./ipsw
+          rm donor.ipsw
+      - name: Build and check the root image
+        run: |
+          work="$RUNNER_TEMP/donor-root-22H390"
+          sudo tools/mkiosroot.sh --ipados18 "$work/inputs/OS.dmg" "$work/inputs/SystemOS.dmg" \
+            "$work/inputs/AppOS.dmg" "$work/root.img"
+          root="$work/mount"
+          mkdir "$root"
+          device=$(hdiutil attach -readonly -nobrowse -imagekey diskimage-class=CRawDiskImage \
+            -mountpoint "$root" "$work/root.img" | awk 'NR==1 { print $1 }')
+          trap 'hdiutil detach "$device"' EXIT
+          dsc=System/Library/Caches/com.apple.dyld
+          test "$(plutil -extract ProductBuildVersion raw "$root/System/Library/CoreServices/SystemVersion.plist")" = 22H390
+          test -x "$root/sbin/launchd"
+          test -x "$root/System/Library/CoreServices/SpringBoard.app/SpringBoard"
+          for cache in "$root/private/preboot/Cryptexes/OS/$dsc"/dyld_shared_cache_arm64*; do
+            test "$cache" -ef "$root/$dsc/${cache##*/}"
+          done
+          shasum -a 256 "$work/root.img"
