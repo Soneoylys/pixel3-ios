@@ -1,0 +1,195 @@
+0258: /dev/bluebt RX through the SE6 interrupt (GIC SPI 607, level, via sweet_spi_attach) into a 16 KiB ring,
+after ios-redfin's 0981 sweet_geniuart.c. Before, the RX FIFO (32 words) was drained only inside read(), and under
+LE scan load bytes were lost (mem26: the btup bridge lost H4 framing and bluetoothd timed out). read() still
+drains the FIFO itself, so bluebtirq=0 (no interrupt) polls as before. Only GENI S interrupts reach the GIC
+(SE_IRQ_EN 0x8); uart_tx keeps polling M_CMD_DONE. RX FIFO write errors (overruns) are counted and printed
+from read().
+
+--- a/bsd/dev/blueline_bt.c
++++ b/bsd/dev/blueline_bt.c
+@@ -376,27 +376,124 @@
+ 	}
+ 	return 0;
+ }
++
++/*
++ * RX ring (0258): the SE6 interrupt (sdm845.dtsi uart6, GIC SPI 607, level) moves the RX FIFO into it, so
++ * the FIFO is drained while nobody is in read(); before, bytes were lost under LE scan load (mem26: the
++ * bridge lost H4 framing). uart_rx also drains the FIFO itself, so without the interrupt (bluebtirq=0)
++ * it polls as before. RFR flow control (watermark depth - 2) stops the chip when the ring is full.
++ * After ios-redfin's sweet_geniuart.c (0981).
++ */
++#define BT_INTID	639u
++#define RX_RING		16384u
++#define S_RX_WR_ERR	(1u << 25)
++#define S_RX_EN		((1u << 26) | (1u << 27))
+ 
++extern bool sweet_spi_attach(uint32_t intid, bool edge, void (*fn)(void *arg), void *arg);
++
++static LCK_GRP_DECLARE(btrx_grp, "blueline_bt_rx");
++static LCK_SPIN_DECLARE(rx_spin, &btrx_grp);
++static uint8_t rx_ring[RX_RING];
++static uint32_t ring_head, ring_tail;
++static bool irq_on, rx_masked;
++static uint32_t n_irq, n_overrun, n_ring_full;
++
++static boolean_t
++rx_lock(void)
++{
++	boolean_t s = ml_set_interrupts_enabled(FALSE);
++	lck_spin_lock(&rx_spin);
++	return s;
++}
++
++static void
++rx_unlock(boolean_t s)
++{
++	lck_spin_unlock(&rx_spin);
++	(void)ml_set_interrupts_enabled(s);
++}
++
++/* RX FIFO -> ring, rx_spin held. Masks the RX interrupts while the ring is full. */
++static uint32_t
++rx_drain_locked(void)
++{
++	uint32_t got = 0, s = rd(se + SE_GENI_S_IRQ_STATUS);
++	wr(se + SE_GENI_S_IRQ_CLEAR, s);
++	if (s & S_RX_WR_ERR) {
++		n_overrun++;
++	}
++	for (;;) {
++		uint32_t st = rd(se + SE_GENI_RX_FIFO_STATUS), words = st & 0x1ffffffu;
++		if (!words) {
++			break;
++		}
++		if (RX_RING - (ring_head - ring_tail) < 4) {
++			if (!rx_masked) {
++				n_ring_full++;
++				wr(se + SE_GENI_S_IRQ_EN, rd(se + SE_GENI_S_IRQ_EN) & ~S_RX_EN);
++				rx_masked = true;
++			}
++			break;
++		}
++		uint32_t word = rd(se + SE_GENI_RX_FIFOn);
++		uint32_t nb = (words == 1 && (st & RX_LAST) && ((st >> 28) & 7u)) ? (st >> 28) & 7u : 4u;
++		for (uint32_t k = 0; k < nb; k++) {
++			rx_ring[ring_head++ % RX_RING] = (uint8_t)(word >> (8 * k));
++		}
++		got += nb;
++	}
++	return got;
++}
++
++static void
++bt_isr(__unused void *arg)
++{
++	lck_spin_lock(&rx_spin);
++	n_irq++;
++	uint32_t got = rx_drain_locked();
++	lck_spin_unlock(&rx_spin);
++	if (got) {
++		thread_wakeup(&ring_head);
++	}
++}
++
++static void
++rx_flush(void)
++{
++	boolean_t s = rx_lock();
++	(void)rx_drain_locked();
++	ring_tail = ring_head;
++	rx_unlock(s);
++}
++
+ /* Collect what arrives in ms (stops early once want bytes are in). */
+ static uint32_t
+ uart_rx(uint8_t *b, uint32_t max, uint32_t want, unsigned ms)
+ {
+ 	uint32_t got = 0;
+ 	uint64_t t0 = mach_absolute_time();
+-	while (ms_since(t0) < ms && got < want) {
+-		uint32_t st = rd(se + SE_GENI_RX_FIFO_STATUS), words = st & 0x1ffffffu;
+-		if (!words) {
+-			delay(100);
+-			continue;
++	for (;;) {
++		boolean_t s = rx_lock();
++		(void)rx_drain_locked();
++		while (got < max && ring_tail != ring_head) {
++			b[got++] = rx_ring[ring_tail++ % RX_RING];
+ 		}
+-		uint32_t last = (st & RX_LAST) && ((st >> 28) & 7u) ? (st >> 28) & 7u : 4u;
+-		for (uint32_t i = 0; i < words; i++) {
+-			uint32_t word = rd(se + SE_GENI_RX_FIFOn), nb = i + 1 == words ? last : 4u;
+-			for (uint32_t k = 0; k < nb && got < max; k++) {
+-				b[got++] = (uint8_t)(word >> (8 * k));
+-			}
++		if (rx_masked && RX_RING - (ring_head - ring_tail) >= 4) {
++			rx_masked = false;
++			wr(se + SE_GENI_S_IRQ_EN, rd(se + SE_GENI_S_IRQ_EN) | S_RX_EN);
+ 		}
+-		wr(se + SE_GENI_S_IRQ_CLEAR, rd(se + SE_GENI_S_IRQ_STATUS));
++		rx_unlock(s);
++		if (got >= want || ms_since(t0) >= ms) {
++			break;
++		}
++		if (irq_on) {
++			uint64_t deadline;
++			clock_interval_to_deadline(1000, NSEC_PER_USEC, &deadline);
++			(void)assert_wait_deadline(&ring_head, THREAD_UNINT, deadline);
++			(void)thread_block(THREAD_CONTINUE_NULL);
++		} else {
++			delay(100);
++		}
+ 	}
+ 	return got;
+ }
+@@ -429,7 +526,7 @@
+ 	wr(se + SE_GENI_S_IRQ_CLEAR, 0xffffffffu);
+ 	wr(se + SE_DMA_TX_IRQ_CLR, 0xffffffffu);
+ 	wr(se + SE_DMA_RX_IRQ_CLR, 0xffffffffu);
+-	wr(se + SE_IRQ_EN, rd(se + SE_IRQ_EN) | 0xfu);
++	wr(se + SE_IRQ_EN, 0x8u);		/* GENI S only: M_CMD_DONE is polled */
+ 	wr(se + SE_GENI_DMA_MODE_EN, 0);
+ 	wr(se + SE_GENI_TX_PACKING_CFG0, 0x4380eu);
+ 	wr(se + SE_GENI_TX_PACKING_CFG1, 0xc3e0eu);
+@@ -450,7 +547,7 @@
+ 	wr(se + SE_GENI_CLK_SEL, (uint32_t)clk_sel);
+ 	uart_flow(false);
+ 	wr(se + SE_GENI_M_IRQ_EN, M_CMD_DONE);
+-	wr(se + SE_GENI_S_IRQ_EN, (1u << 26) | (1u << 27));
++	wr(se + SE_GENI_S_IRQ_EN, S_RX_EN | S_RX_WR_ERR);
+ 	printf("BLUE BT: SE6 FIFO UART 8N1, oversampling %u, RX FIFO %u words, status %#x ios %#x\n", oversampling,
+ 	    rx_depth, rd(se + SE_GENI_STATUS), rd(se + SE_GENI_IOS));
+ 	return true;
+@@ -508,6 +605,10 @@
+ 	if (!uart_init(sel)) {
+ 		return false;
+ 	}
++	int use_irq = 1;
++	(void)PE_parse_boot_argn("bluebtirq", &use_irq, sizeof(use_irq));
++	irq_on = use_irq && sweet_spi_attach(BT_INTID, false, bt_isr, NULL);
++	printf("BLUE BT: RX interrupt INTID %u %s\n", BT_INTID, irq_on ? "attached" : "off (polling)");
+ 	bt_ready = true;
+ 	return true;
+ }
+@@ -571,6 +672,7 @@
+ 	} else {
+ 		bt_open = true;
+ 		rd_timeout_ms = 100;
++		rx_flush();
+ 	}
+ 	lck_mtx_unlock(&bt_lock);
+ 	return err;
+@@ -619,6 +721,11 @@
+ 			last = mach_absolute_time();
+ 		}
+ 	}
++	static uint32_t reported;
++	if (n_overrun != reported) {
++		reported = n_overrun;
++		printf("BLUE BT: RX overruns %u (irqs %u, ring full %u)\n", n_overrun, n_irq, n_ring_full);
++	}
+ 	return got ? uiomove((char *)buf, (int)got, uio) : 0;
+ }
+ 

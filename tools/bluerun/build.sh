@@ -41,6 +41,9 @@ ENTITLEMENTS=apptest.ent sign out/apptest
 xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -O2 -Wall -fobjc-arc \
 	-framework Foundation -framework MobileCoreServices -o out/openurl openurl.m
 ENTITLEMENTS=apptest.ent sign out/openurl
+# mgq: MobileGestalt answers by key name (tools/bluerun/mgq.c)
+"${cc[@]}" -o out/mgq mgq.c -lMobileGestalt
+sign out/mgq
 # kbpass: set or check the passcode through MobileKeyBag (tools/bluerun/kbpass.c)
 xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -O2 -Wall -framework CoreFoundation -o out/kbpass kbpass.c
 ENTITLEMENTS=kbpass.ent sign out/kbpass

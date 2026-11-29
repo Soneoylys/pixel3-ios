@@ -1626,6 +1626,23 @@ calling process instead of mediaserverd. vtenc `inproc`:
 So: H.264 at 640x480 is a usable recording path today (Camera records in mediaserverd, which runs the encoder
 in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p speed.
 
+**Bluetooth: Settings shows it on; RX through the interrupt (0258, mem23-27).**
+- No Bluetooth row in Settings: MobileGestalt computed `bluetooth` false (`bluetooth-le` true). Answered true in
+  the cache's CacheExtra, as for the camera tags (cam50): new `tools/mgcache.py` sets answers by key name, new
+  `tools/bluerun/mgq` prints them on the phone. mem25: row and pane present.
+- `mac-address-bluetooth0` in /chosen (as ios-redfin) did not bring the row; both boots with it (mem24, mem25)
+  lost the first rampatch segment (`TX of 249 bytes not done`, then a Hardware Error event). Nothing in our kernel
+  reads it; removed, and mem26 loaded the firmware again. Cause not found.
+- mem26: under LE scan load the bridge lost H4 framing (127 stray bytes); a bogus length then stalled it and
+  bluetoothd timed out (pane greyed, spinner). The 32-word RX FIFO was drained only inside read(). 0258: the SE6
+  interrupt (GIC SPI 607, INTID 639, level) fills a 16 KiB ring, after ios-redfin's 0981; read() still drains the
+  FIFO, `bluebtirq=0` polls as before. btup drops stray bytes and impossible lengths one byte at a time.
+- mem27: 12159 controller packets in ~3 min, 0 stray, no overruns. Settings > Bluetooth: on, "discoverable as
+  iPhone", device list searching ([screenshot](screenshots/2026-11-29-bluetooth-settings-on.png)).
+- `btup --restart` kept bluesh's pipe (fds >= 3), so its `run` never returned (blocked ~1 h); the child now closes
+  them. After a live restart bluetoothd stopped after Write Class of Device and the pane spun; boot-time bring-up
+  is fine.
+
 **Bluetooth: bluetoothd on the WCN3990 (0257, `btup --bridge`, mem21-22).** Ported from ios-redfin (MIT): the
 kernel control com.apple.uart.bluetooth + /dev/cu.bluetooth piped to /dev/btbridge, bluetooth/marconi-bt nubs and an
 AppleOLYHAL stand-in, Skywalk pipe privileges; the BlueTool stand-in; their HCI compatibility rules in the bridge.

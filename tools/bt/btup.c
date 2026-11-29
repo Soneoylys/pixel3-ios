@@ -234,17 +234,18 @@ static int download(const char *what, const uint8_t *b, size_t n, int mode)
 /* ---- bridge ---- */
 
 static int bfd = -1;
-static unsigned long n_host, n_ctrl, n_fixed, n_local, n_ibs;
+static unsigned long n_host, n_ctrl, n_fixed, n_local, n_ibs, n_stray;
 static uint16_t last_op;
 static uint8_t last_sub;
 static int logged;
 
+/* packet log: the first 20 LE advertising reports, then up to 2000 other packets */
 static void blog(const char *dir, const uint8_t *b, size_t n)
 {
-	if (logged < 400) {
-		logged++;
+	static int adv;
+	int is_adv = n > 3 && b[0] == 0x04 && b[1] == 0x3e && (b[3] == 0x02 || b[3] == 0x0d);
+	if (is_adv ? adv++ < 20 : logged++ < 2000)
 		hex(dir, b, n);
-	}
 }
 
 static void to_host(const uint8_t *b, size_t n)
@@ -358,10 +359,19 @@ static int ctrl_poll(void)
 			memmove(rb, rb + 1, --rl);
 			continue;
 		}
+		/* resync after lost bytes: a controller packet is ACL (at most 1024 bytes), SCO or an event with a
+		   known code; anything else is dropped a byte at a time instead of waited on (mem26: one lost byte
+		   turned the stream into strays and a bogus ACL length stalled the bridge) */
+		int bad = c < 2 || c > 4 || (c == 2 && rl >= 5 && (rb[3] | rb[4] << 8) > 1024) ||
+		    (c == 4 && rl >= 2 && (rb[1] == 0 || (rb[1] > 0x58 && rb[1] != 0xff)));
+		if (bad) {
+			if (++n_stray <= 20) printf("btup: bridge: controller stray byte %02x\n", c);
+			memmove(rb, rb + 1, --rl);
+			continue;
+		}
 		size_t k = h4_len(rb, rl);
 		if (!k) break;
-		if (c < 2 || c > 4) printf("btup: bridge: controller stray byte %02x\n", c);
-		else ctrl_pkt(rb, k);
+		ctrl_pkt(rb, k);
 		memmove(rb, rb + k, rl -= k);
 	}
 	return n > 0;
@@ -419,8 +429,8 @@ static int bridge(void)
 		if (ctrl_poll()) busy = 1;
 		if (now() > t_stat) {
 			t_stat = now() + 60;
-			printf("btup: bridge: %lu host packets, %lu controller packets, %lu local answers, %lu fixed, %lu IBS\n",
-			    n_host, n_ctrl, n_local, n_fixed, n_ibs);
+			printf("btup: bridge: %lu host packets, %lu controller packets, %lu local answers, %lu fixed, %lu IBS, "
+			    "%lu stray bytes\n", n_host, n_ctrl, n_local, n_fixed, n_ibs, n_stray);
 		}
 		if (!busy) usleep(2000);
 	}
@@ -448,8 +458,10 @@ int main(int argc, char **argv)
 		setsid();
 		int lf = open("/private/var/tmp/btup.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
 		if (lf >= 0) { dup2(lf, 1); dup2(lf, 2); close(lf); }
+		/* drop the caller's other descriptors (bluesh's pipes), or its run waits for this daemon */
 		int nf = open("/dev/null", O_RDONLY);
-		if (nf >= 0) { dup2(nf, 0); close(nf); }
+		if (nf >= 0) { dup2(nf, 0); if (nf > 2) close(nf); }
+		for (int i = 3; i < 256; i++) close(i);
 	}
 	const char *patch = argc > 2 ? argv[1] : "/usr/local/share/bt/crbtfw21.tlv";
 	const char *nvm = argc > 2 ? argv[2] : "/usr/local/share/bt/crnv21.bin";
