@@ -496,6 +496,41 @@ def stage_display_timing(tree):
         apply(tree, board, number)
 
 
+def stage_display_layers(tree):
+    board = REPO / 'xnu' / 'patches'
+    fb = 'iokit/Kernel/arm/SweetFramebuffer.cpp'
+    dpu = 'iokit/Kernel/arm/BlueDPU.cpp'
+    gpu = 'iokit/Kernel/arm/BlueGPUUserClient.cpp'
+    for number in ('0224', '0225'):
+        apply(tree, board, number)
+    hunks = apply(tree, board, '0226', {fb: (0,)})
+    anchor = 'extern "C" int blue_dpu_unflip(const char *why);\n'
+    edit(tree, fb, anchor, anchor + additions(hunks[fb][0]))
+    # Keep the on-screen guard with layer presentation. The snapshot
+    # consumer has a separate UFS capture path.
+    apply(tree, board, '0227', only=fb)
+    apply(tree, board, '0228')
+
+    # Wait for the specific surfaces replaced by this flip. Keep the
+    # existing checks on the submitting client's surface and handles.
+    hunks = apply(tree, board, '0229', {dpu: (0, 2), gpu: (1,)})
+    edit(tree, dpu, 'extern "C" uint32_t blue_dpu_flip_settle(void);\n', additions(hunks[dpu][0]))
+    anchor = '\tbd_flip_pa = 0;\n'
+    edit(tree, dpu, anchor, anchor + additions(hunks[dpu][1]))
+    anchor = ('\t\t\tuint32_t held = blue_dpu_flip_settle();   /* 0157: maybe the buffer a pending flip replaces */\n'
+              "\t\t\tif (held != 0) {\n\t\t\t\tblue_trace('H', held, 0);\n\t\t\t}\n"
+              '\t\t\tbreak;\n')
+    edit(tree, gpu, anchor,
+         additions(hunks[gpu][0]) + "\t\t\tif (held != 0) {\n\t\t\t\tblue_trace('H', held, 0);\n\t\t\t}\n")
+
+    hunks = apply(tree, board, '0230', {fb: (0, 1)})
+    anchor = 'extern "C" void blue_dpu_stat(int kind, uint64_t dt);\n'
+    edit(tree, fb, anchor, anchor + additions(hunks[fb][0]))
+    anchor = "\tblue_trace(flipped ? 'F' : 'K', get32(rec, 0x50), 0);\n"
+    edit(tree, fb, anchor, anchor + additions(hunks[fb][1]))
+    apply(tree, board, '0234')
+
+
 def stage(tree, sweet, hfs=None, target_header=None):
     require_pin(tree, XNU)
     require_pin(sweet, SWEET)
@@ -579,6 +614,7 @@ def stage(tree, sweet, hfs=None, target_header=None):
     stage_adreno(tree)
     stage_backlight(tree)
     stage_display_timing(tree)
+    stage_display_layers(tree)
     git(tree, 'diff', '--check', check=True)
 
 
