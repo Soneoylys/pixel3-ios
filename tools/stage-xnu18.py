@@ -141,6 +141,28 @@ def use_public_arm64_sources(tree, source):
         edit(tree, pmap, anchor,
              anchor.replace('iommu %p', 'iommu ptep %p').replace('ptep_get_iommu(pte_p)', 'pte_p'))
 
+    # Carry forward ios-sweet 0009 for the private exports still absent in
+    # the Darwin 24 public build. The export checker stays enabled.
+    for name in (
+        '_pmap_iommu_init', '_pmap_iommu_iovmalloc', '_pmap_iommu_map',
+        '_pmap_iommu_unmap', '_pmap_iommu_iovmfree', '_pmap_iommu_ioctl',
+        '_pmap_iommu_alloc_contiguous_pages', '_nvme_ppl_get_desc',
+        '_sart_get_desc', '_t8020dart_get_desc', '_t8020dart_vo_tte',
+        '_t6000dart_get_desc', '_t6000dart_vo_tte', '_t8110dart_get_desc',
+        '_t8110dart_max_translation_levels', '_t8110dart_vo_tte',
+        '_t8110dart_vo_tt_index', '_uat_get_desc',
+        '__ZN26IOUnifiedAddressTranslator23getTotalPageTableMemoryEv',
+        '__ZN26IOUnifiedAddressTranslator3mapEP11IOMemoryMapj',
+        '__ZN26IOUnifiedAddressTranslator5doMapEP18IOMemoryDescriptoryyj',
+        '__ZN26IOUnifiedAddressTranslator5unmapEP11IOMemoryMap',
+        '__ZN26IOUnifiedAddressTranslator7doUnmapEP18IOMemoryDescriptoryy',
+        '__ZN26IOUnifiedAddressTranslator8taskDiedEv',
+        '__ZTV26IOUnifiedAddressTranslator',
+    ):
+        edit(tree, 'config/Private.arm64.exports', f'\n{name}\n', '\n')
+    for name in ('_pmap_cs_configuration', '_pmap_has_iofilter_protected_write'):
+        edit(tree, 'config/Private.exports', f'\n{name}\n', '\n')
+
 
 def stage_console(tree, source):
     serial = 'pexpert/arm/pe_serial.c'
