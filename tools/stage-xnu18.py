@@ -472,7 +472,11 @@ def stage_adreno(tree):
     anchor = '\tcase kSweetFBSwapWait:\n\tdefault:\n'
     edit(tree, fb, anchor,
          '\tcase kSweetFBSwapWait:\n' + additions(hunks[fb][0]) + '\t\tbreak;\n\tdefault:\n')
-    for number in ('0160', '0162', '0169', '0184', '0189'):
+    for number in ('0160', '0162', '0169'):
+        apply(tree, board, number)
+    # Keep the DPU source crop and touch coordinate transforms paired.
+    apply(tree, board, '0178', {dpu: (4, 5)}, exclude=ufs)
+    for number in ('0184', '0189'):
         apply(tree, board, number)
     # Keep the GPU clock worker and its touch and key wakeups together.
     hid = 'iokit/Kernel/arm/hid/SweetHID.cpp'
