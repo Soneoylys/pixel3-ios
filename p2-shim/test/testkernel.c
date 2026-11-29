@@ -9,6 +9,10 @@
  */
 #include <stdint.h>
 
+#ifndef TEST_BOOT_LINE_LENGTH
+#define TEST_BOOT_LINE_LENGTH 608
+#endif
+
 struct boot_video {
 	uint64_t v_baseAddr, v_display, v_rowBytes, v_width, v_height, v_depth;
 };
@@ -20,7 +24,7 @@ struct boot_args {
 	uint32_t machineType;
 	uint64_t deviceTreeP;
 	uint32_t deviceTreeLength;
-	char CommandLine[608];
+	char CommandLine[TEST_BOOT_LINE_LENGTH];
 	uint64_t bootFlags, memSizeActual;
 };
 
@@ -45,11 +49,17 @@ void test_main(struct boot_args *ba)
 	int bad[8] = {0};
 
 	bad[0] = !(ba->Revision == 2 && ba->Version == 2);
-	bad[1] = !(ba->physBase == 0xf4000000 && ba->memSize == 0x8a000000);
+	bad[1] = !(ba->physBase == 0xaa000000 && ba->memSize == 0x10000000 &&
+	    ba->memSizeActual == ba->memSize && ba->bootFlags == 0);
 	/* ADT: root node, first property "name" = "device-tree" */
 	const char *adt = (const char *)(ba->deviceTreeP + pa_off);
 	bad[2] = !(ba->deviceTreeLength > 64 && eq(adt + 8, "name", 5) && eq(adt + 8 + 36, "device-tree", 12));
 	bad[3] = !eq(ba->CommandLine, "testkernel ok", 13);
+#if TEST_BOOT_LINE_LENGTH == 1024
+	bad[3] |= !eq(ba->CommandLine + 609, "testkernel18", 13);
+#else
+	bad[3] |= ba->CommandLine[13] != '\0';
+#endif
 	bad[4] = !eq((const char *)((uint64_t)marker_ptr + pa_off), "pixel3 testkernel", 18);
 	uint64_t nz = 0;
 	for (int i = 0; i < 4096; i++)

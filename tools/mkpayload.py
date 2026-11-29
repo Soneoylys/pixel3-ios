@@ -2,6 +2,7 @@
 """Pack an XNU kernel, an ADT and boot-args into the shim's payload.
 
   mkpayload.py KERNEL ADT OUT [--cmdline "..."] [--ramdisk IMAGE]
+                             [--boot-args ios16|ipados18]
 
 The shim acts as iBoot: it copies the kernel's segments to RAM, puts the
 ADT and boot_args behind them and jumps to the entry point. Everything
@@ -20,14 +21,14 @@ that needs a Mach-O parser happens here instead:
 
 Payload layout (little endian):
   0x000  char magic[8] "PIXEL3PL"
-  0x008  u32  version (1), u32 nsegs
+  0x008  u32  version (1 for iOS 16, 2 for iPadOS 18), u32 nsegs
   0x010  u64  virt_base     VA that corresponds to dram_base
   0x018  u64  entry         entry point VA (LC_UNIXTHREAD pc)
   0x020  u64  dram_base, dram_size
   0x030  u64  kernel_end    VA just past the last segment (16K aligned)
   0x038  u64  adt_off, adt_size   ADT bytes inside the payload
-  0x048  char cmdline[608]
-  0x2a8  seg[nsegs]: u64 vmaddr, vmsize, data_off, data_size
+  0x048  char cmdline[608 or 1024]
+  0x2a8 (v1) or 0x448 (v2): seg[nsegs]: u64 vmaddr, vmsize, data_off, data_size
 """
 import argparse
 import os
@@ -39,8 +40,10 @@ import adt  # noqa: E402
 
 MAGIC = b'PIXEL3PL'
 HDR = struct.Struct('<8sII7Q608s')
+HDR_IPADOS18 = struct.Struct('<8sII7Q1024s')
 SEG = struct.Struct('<4Q')
 assert HDR.size == 0x2a8
+assert HDR_IPADOS18.size == 0x448
 
 PAGE = 0x4000		# XNU arm64 page size
 L2_BLOCK = 0x2000000	# start.s maps the kernel with 32 MiB L2 blocks
@@ -139,7 +142,15 @@ def chosen_dram(root):
             struct.unpack('<Q', chosen.get('dram-size'))[0])
 
 
-def build(kernel, adt_blob, cmdline, ramdisk=None):
+def build(kernel, adt_blob, cmdline, ramdisk=None, *, boot_args='ios16'):
+    version, header, line_size = {
+        'ios16': (1, HDR, 608),
+        'ipados18': (2, HDR_IPADOS18, 1024),
+    }[boot_args]
+    cl = cmdline.encode()
+    if len(cl) >= line_size:
+        sys.exit('cmdline longer than %d bytes' % (line_size - 1))
+
     m = MachO(bytearray(kernel))
     if m.cputype != 0x0100000c:
         sys.exit('kernel: not arm64 (cputype 0x%x)' % m.cputype)
@@ -178,7 +189,7 @@ def build(kernel, adt_blob, cmdline, ramdisk=None):
     if used > dram_size // 2:
         sys.exit('payload needs 0x%x of 0x%x bytes of kernel RAM' % (used, dram_size))
 
-    out = bytearray(HDR.size + SEG.size * len(pieces))
+    out = bytearray(header.size + SEG.size * len(pieces))
     table = []
     for va, vs, data in pieces:
         out += bytes(-len(out) % 16)
@@ -189,13 +200,10 @@ def build(kernel, adt_blob, cmdline, ramdisk=None):
     out += adt_blob
     out += bytes(-len(out) % 16)
 
-    cl = cmdline.encode()
-    if len(cl) >= 608:
-        sys.exit('cmdline longer than 607 bytes')
-    HDR.pack_into(out, 0, MAGIC, 1, len(pieces), virt_base, m.entry, dram_base, dram_size,
-                  kernel_end, adt_off, len(adt_blob), cl)
+    header.pack_into(out, 0, MAGIC, version, len(pieces), virt_base, m.entry, dram_base, dram_size,
+                     kernel_end, adt_off, len(adt_blob), cl)
     for i, t in enumerate(table):
-        SEG.pack_into(out, HDR.size + SEG.size * i, *t)
+        SEG.pack_into(out, header.size + SEG.size * i, *t)
 
     report = [
         'fixups      %d' % nfix,
@@ -218,8 +226,10 @@ if __name__ == '__main__':
     ap.add_argument('out')
     ap.add_argument('--cmdline', default='debug=0xc serial=3 cpus=1 keepsyms=1')
     ap.add_argument('--ramdisk', help='root image for md0 (boot with rd=md0)')
+    ap.add_argument('--boot-args', choices=('ios16', 'ipados18'), default='ios16',
+                    help='kernel boot_args layout (default: ios16)')
     a = ap.parse_args()
     blob, report = build(open(a.kernel, 'rb').read(), open(a.adt, 'rb').read(), a.cmdline,
-                         open(a.ramdisk, 'rb').read() if a.ramdisk else None)
+                         open(a.ramdisk, 'rb').read() if a.ramdisk else None, boot_args=a.boot_args)
     open(a.out, 'wb').write(blob)
     print('\n'.join(report))

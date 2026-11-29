@@ -20,7 +20,8 @@
 #include "fdt.h"
 
 #define PAGE_16K		0x4000UL
-#define BOOT_LINE_LENGTH	608
+#define BOOT_LINE_IOS16		608
+#define BOOT_LINE_IPADOS18	1024
 
 #ifdef QEMU
 #define PAUSE_SECONDS		1
@@ -39,10 +40,9 @@ struct payload {
 	char magic[8];
 	uint32_t version, nsegs;
 	uint64_t virt_base, entry, dram_base, dram_size, kernel_end, adt_off, adt_size;
-	char cmdline[BOOT_LINE_LENGTH];
-	struct payload_seg segs[];
+	char cmdline[];
 };
-_Static_assert(__builtin_offsetof(struct payload, segs) == 0x2a8, "payload header");
+_Static_assert(sizeof(struct payload) == 0x48, "payload header");
 
 /* xnu pexpert/pexpert/arm64/boot.h, Revision 2 / Version 2 */
 struct boot_video {
@@ -56,12 +56,10 @@ struct boot_args {
 	uint32_t machineType;
 	uint64_t deviceTreeP;
 	uint32_t deviceTreeLength;
-	char CommandLine[BOOT_LINE_LENGTH];
-	uint64_t bootFlags, memSizeActual;
+	char CommandLine[];
 };
 _Static_assert(__builtin_offsetof(struct boot_args, Video) == 40, "boot_args");
 _Static_assert(__builtin_offsetof(struct boot_args, CommandLine) == 108, "boot_args");
-_Static_assert(sizeof(struct boot_args) == 736, "boot_args");
 
 extern const char _payload_start[], _payload_end[], _head[], _end[];
 
@@ -192,13 +190,28 @@ void entry_main(uintptr_t dtb, uintptr_t load)
 	if (overlaps(dtb, fdt_size(dtb), load, (uint64_t)(_end - _head)))
 		fail("device tree lies inside our image", 0);
 
-	if (pl_size < sizeof(*pl) || !magic_ok(pl->magic) || pl->version != 1)
+	if (pl_size < sizeof(*pl) || !magic_ok(pl->magic))
 		fail("no PIXEL3PL payload in this image", 0);
+	int line_size;
+	switch (pl->version) {
+	case 1:
+		line_size = BOOT_LINE_IOS16;
+		break;
+	case 2:
+		line_size = BOOT_LINE_IPADOS18;
+		break;
+	default:
+		fail("payload: unknown version", 0);
+	}
+	uint64_t seg_off = sizeof(*pl) + line_size;
+	if (pl_size < seg_off || pl->nsegs > (pl_size - seg_off) / sizeof(struct payload_seg))
+		fail("payload: truncated segment table", 0);
+	const struct payload_seg *segs = (const struct payload_seg *)(_payload_start + seg_off);
 	if (pl->adt_off + pl->adt_size > pl_size || (pl->adt_off & 7))
 		fail("payload: bad ADT offset", 0);
 	for (uint32_t i = 0; i < pl->nsegs; i++)
-		if (pl->segs[i].data_off + pl->segs[i].data_size > pl_size ||
-		    pl->segs[i].data_size > pl->segs[i].vmsize || (pl->segs[i].data_off & 7))
+		if (segs[i].data_off + segs[i].data_size > pl_size ||
+		    segs[i].data_size > segs[i].vmsize || (segs[i].data_off & 7))
 			fail("payload: bad segment", 0);
 
 	uint64_t base = pl->dram_base, size = pl->dram_size;
@@ -226,18 +239,18 @@ void entry_main(uintptr_t dtb, uintptr_t load)
 	con_kv("ADT", "pa=", adt_pa, "size=", pl->adt_size);
 	con_kv("BOOTARGS", "pa=", ba_pa, "top=", top);
 	p = fmt_str(buf, "");
-	for (int i = 0; i < BOOT_LINE_LENGTH && pl->cmdline[i] && i < CON_COLS - 10; i++)
+	for (int i = 0; i < line_size && pl->cmdline[i] && i < CON_COLS - 10; i++)
 		*p++ = pl->cmdline[i];
 	*p = 0;
 	con_line("CMDLINE", buf);
 
 	unsigned pause = PAUSE_SECONDS;
-	for (int i = 0; i + 10 < BOOT_LINE_LENGTH && pl->cmdline[i]; i++) {
+	for (int i = 0; i + 10 < line_size && pl->cmdline[i]; i++) {
 		const char *c = &pl->cmdline[i];
 		if ((i == 0 || c[-1] == ' ') && c[0] == 'b' && c[1] == 'l' && c[2] == 'u' && c[3] == 'e' && c[4] == 'p' &&
 		    c[5] == 'a' && c[6] == 'u' && c[7] == 's' && c[8] == 'e' && c[9] == '=' && c[10] >= '0' && c[10] <= '9') {
 			pause = 0;
-			for (int j = 10; j < 13 && c[j] >= '0' && c[j] <= '9'; j++)
+			for (int j = 10; j < 13 && i + j < line_size && c[j] >= '0' && c[j] <= '9'; j++)
 				pause = pause * 10 + (unsigned)(c[j] - '0');
 		}
 	}
@@ -250,7 +263,7 @@ void entry_main(uintptr_t dtb, uintptr_t load)
 		delay_s(pause);
 
 	for (uint32_t i = 0; i < pl->nsegs; i++) {
-		const struct payload_seg *s = &pl->segs[i];
+		const struct payload_seg *s = &segs[i];
 		uint64_t dst = s->vmaddr + pa_off;
 		uint64_t data = (s->data_size + 7) & ~7UL;
 		copy64(dst, (uint64_t)_payload_start + s->data_off, s->data_size);
@@ -275,9 +288,12 @@ void entry_main(uintptr_t dtb, uintptr_t load)
 	ba->Video.v_depth = 32;
 	ba->deviceTreeP = adt_pa - pa_off;	/* XNU reads it after the MMU is on: a VA */
 	ba->deviceTreeLength = (uint32_t)pl->adt_size;
-	for (int i = 0; i < BOOT_LINE_LENGTH; i++)
+	for (int i = 0; i < line_size - 1; i++)
 		ba->CommandLine[i] = pl->cmdline[i];
-	ba->memSizeActual = size;
+	/* bootFlags and memSizeActual follow the command line at 8-byte alignment. */
+	uint64_t flags_off = (__builtin_offsetof(struct boot_args, CommandLine) + line_size + 7) & ~7UL;
+	volatile uint64_t *flags = (volatile uint64_t *)(ba_pa + flags_off);
+	flags[1] = size;
 
 	/* Written with the MMU and caches off; drop stale instruction lines. */
 	__asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory");

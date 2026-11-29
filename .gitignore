@@ -11,3 +11,4 @@ CC-Session-Logs/
 .env.*
 cli.mjs
 TRACKER_QUEUE.md
+HANDOFF.md
