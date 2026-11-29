@@ -2,13 +2,16 @@
 """Stage the iOS 16 SDM845 CPU, interrupt and console paths on Darwin 24."""
 
 import argparse
+import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
 
 XNU = '43a90889846e00bfb5cf1d255cdc0a701a1e05a4'
 SWEET = '4c7cc91ea672b3ec539ad1d45f5c96784aa43f25'
+HFS = '0d90b5c1924ce74cf865ff3e92f94c0cc98cd1bc'
 REPO = Path(__file__).resolve().parents[1]
 ARM = 'osfmk/arm64'
 BOARD = 'pexpert/pexpert/arm64'
@@ -82,6 +85,19 @@ def use_public_arm64_sources(tree):
                '-Wl,-force_load,$(KDKROOT)/System/Library/KernelSupport/'
                'lib$(CURRENT_MACHINE_CONFIG).os.$(CURRENT_KERNEL_CONFIG).a\n')
     edit(tree, MAKE, support, 'ifneq ($(CURRENT_MACHINE_CONFIG),SWEET)\n' + support + 'endif\n')
+
+    # ios-sweet 0008 supplies empty units for Apple AMCC; the owner's
+    # Darwin 24 reference gates those files on a separate platform option.
+    # SDM845 has no Apple Memory Cache Controller.
+    config_file = 'config/MASTER'
+    anchor = 'options   NOS_ARM_ASM'
+    edit(tree, config_file, anchor, 'options   CONFIG_APPLE_AMCC\t\t\t# <apple_amcc>\n\n' + anchor)
+    files = 'osfmk/conf/files.arm64'
+    for stem in ('ppl', 'ppl_amcc', 'ppl_ctrr3', 'common'):
+        filename = f'osfmk/arm64/amcc_rorgn_{stem}.c'
+        line, = (line for line in (tree / files).read_text().splitlines()
+                 if line.startswith(filename + ' '))
+        edit(tree, files, line, line + ' apple_amcc')
 
 
 def stage_console(tree, source):
@@ -170,7 +186,95 @@ def stage_console(tree, source):
          '\tand\t\tx13, x13, #ARM_TTE_TABLE_MASK\n')
 
 
-def stage(tree, sweet):
+def stage_storage(tree, source):
+    bsd_files = 'bsd/conf/files'
+    bsd_init = 'iokit/bsddev/IOKitBSDInit.cpp'
+    driver = 'bsd/dev/sweet_ufs.c'
+    board = REPO / 'xnu' / 'patches'
+    hunks = apply(tree, source, '0028', {bsd_files: (0,), bsd_init: (0,)})
+    register, = hunks[bsd_files]
+    select_root, = hunks[bsd_init]
+    anchor = 'bsd/dev/mem.c'
+    edit(tree, bsd_files, anchor, additions(register) + anchor)
+    anchor = '//\n//\tNow check if we are trying to root on a memory device'
+    edit(tree, bsd_init, anchor, additions(select_root) + anchor)
+    # Preserve the reference's checked, opt-in writes and 64-bit DMA.
+    apply(tree, source, '0030')
+    apply(tree, source, '0034')
+
+    # The upstream OSM driver runs when UFS root startup completes. Its iOS
+    # 16 patch assumes the logger and HID start hooks have been applied first.
+    apply(tree, board, '0106', {bsd_files: (0,), driver: (0, 1)})
+    edit(tree, bsd_files, 'bsd/dev/sweet_ufs.c',
+         'bsd/dev/blueline_cpufreq.c\t\tstandard\nbsd/dev/sweet_ufs.c')
+    edit(tree, driver, '#define REG_CAP',
+         'extern void blueline_cpufreq_init(void);\n\n#define REG_CAP')
+    anchor = '\t    su.writable ? "read-write" : "read-only", su.dma_pa);\n'
+    edit(tree, driver, anchor, anchor + '\tblueline_cpufreq_init();\n')
+
+    idle = f'{ARM}/cpu.c'
+    patch, = board.glob('0112-*.patch')
+    # Darwin 24 renamed the preceding CPU-counter guard; keep the original
+    # SDM845 coherent idle change at the platform_cache_idle_enter call.
+    text = patch.read_text(encoding='utf-8')
+    change = text[text.index('@@ -'):].split('\n-- \n', 1)[0]
+    anchor = '#if !defined(APPLE_ARM64_ARCH_FAMILY)\n\t\tplatform_cache_idle_enter();'
+    edit(tree, idle, anchor, additions(change) + '\t\tplatform_cache_idle_enter();')
+
+
+def stage_hfs(tree, source, hfs, target_header):
+    require_pin(hfs, HFS)
+    master = 'config/MASTER.arm64.sweet'
+    files = 'bsd/conf/files'
+    template = 'bsd/conf/Makefile.template'
+    bsd_init = 'bsd/kern/bsd_init.c'
+    hunks = apply(tree, source, '0026',
+                  {master: (0,), files: (0,), template: (0,), bsd_init: (0,)},
+                  exclude='bsd/miscfs/mockfs/mockfs_vfsops.c')
+    edit(tree, master, 'devfs fdesc fifo fs_compression', 'devfs fdesc fifo sweet_hfs fs_compression')
+    file_list, = hunks[files]
+    anchor = 'bsd/kern/kern_csr.c'
+    edit(tree, files, anchor, additions(file_list).replace('hfs-627.100.6', 'hfs-683.120.3') + anchor)
+    options, = hunks[template]
+    anchor = 'include $(MakeInc_def)\n'
+    edit(tree, template, anchor,
+         anchor + 'ifeq ($(CURRENT_MACHINE_CONFIG),SWEET)\n' + additions(options) + 'endif\n')
+    registration, = hunks[bsd_init]
+    anchor = '\tvfsinit();\n'
+    edit(tree, bsd_init, anchor, anchor + additions(registration))
+
+    # Use the HFS release paired with Darwin 24. The built-in adapter is the
+    # same kext registration path used by ios-sweet's 0026 integration.
+    target = tree / 'bsd' / 'sweet_hfs'
+    for dirname in ('core', 'hfs_encodings'):
+        shutil.copytree(hfs / dirname, target / dirname)
+    shutil.copy2(hfs / 'APPLE_LICENSE', target)
+    shutil.copy2(target_header, target / 'TargetConditionals.h')
+    header = 'bsd/sweet_hfs/core/hfs_iokit.h'
+    edit(tree, header, '#include <AppleKeyStore/AppleKeyStoreFSServices.h>\n',
+         '#if CONFIG_PROTECT\n#include <AppleKeyStore/AppleKeyStoreFSServices.h>\n#endif\n')
+    edit(tree, header, 'int hfs_unwrap_key(', '#if CONFIG_PROTECT\nint hfs_unwrap_key(')
+    edit(tree, header, '\n__END_DECLS', '\n#endif /* CONFIG_PROTECT */\n\n__END_DECLS')
+
+    # HFS derives volume UUIDs with MD5. Reuse the iOS 16 metadata digest
+    # implementation for builds where the Apple corecrypto kext is absent.
+    subprocess.run(['bash', str(source / '0020-stage-bearssl.sh')],
+                   cwd=tree, env={**os.environ, 'MACHINE_CONFIG': 'SWEET'}, check=True)
+    files = 'libkern/conf/files'
+    template = 'libkern/conf/Makefile.template'
+    hunks = apply(tree, source, '0027', {files: (0,), template: (0,)})
+    file_list, = hunks[files]
+    anchor = 'libkern/crypto/corecrypto_md5.c'
+    edit(tree, files, anchor, additions(file_list) + anchor)
+    options, = hunks[template]
+    anchor = 'include $(MakeInc_def)\n'
+    edit(tree, template, anchor, anchor + 'ifeq ($(CURRENT_MACHINE_CONFIG),SWEET)\n'
+         'SWEET_AES_ROOT = $(SRCROOT)/libkern/crypto/sweet_bearssl\n'
+         'SWEET_AES_INC = -I$(SWEET_AES_ROOT)/inc -I$(SWEET_AES_ROOT)/src\n'
+         + additions(options) + 'endif\n')
+
+
+def stage(tree, sweet, hfs=None, target_header=None):
     require_pin(tree, XNU)
     require_pin(sweet, SWEET)
     source = sweet / 'xnu' / 'patches'
@@ -242,6 +346,9 @@ def stage(tree, sweet):
          'Opt in to SMP. The Blueline limit is all eight cores.')
     use_public_arm64_sources(tree)
     stage_console(tree, source)
+    stage_storage(tree, source)
+    if hfs:
+        stage_hfs(tree, source, hfs, target_header)
     git(tree, 'diff', '--check', check=True)
 
 
@@ -249,9 +356,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('xnu', type=Path)
     parser.add_argument('ios_sweet', type=Path)
+    parser.add_argument('--hfs', type=Path)
+    parser.add_argument('--target-conditionals', type=Path, help='macOS SDK TargetConditionals.h for HFS')
     args = parser.parse_args()
+    if bool(args.hfs) != bool(args.target_conditionals):
+        parser.error('--hfs and --target-conditionals must be supplied together')
     try:
-        stage(args.xnu.resolve(), args.ios_sweet.resolve())
+        stage(args.xnu.resolve(), args.ios_sweet.resolve(), args.hfs, args.target_conditionals)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f'{exc}\n')
 

@@ -53,10 +53,12 @@ p2-shim/test/run-qemu.sh 'testkernel ok' ipados18
 The Darwin 24 control target (`VMAPPLE`) built in GitHub Actions. The
 workflow now builds the Blueline target (`SWEET`), staging the existing
 machine configuration, device-tree platform expert, GICv3, timer, eight-core
-PSCI startup and framebuffer console. The source is the pinned `ios-sweet`
-stack and this project's 0100 and 0101 patches, adapted to the Darwin 24
-public assembly and pmap. The root image, graphical display pipeline,
-storage, HID and remaining hardware paths still need porting.
+PSCI startup, framebuffer console, UFS root transport and built-in HFS
+registration. The source is the pinned `ios-sweet` stack and this project's
+0100, 0101, 0106 and 0112 patches, adapted to the public Darwin 24 assembly and
+pmap. SDM845 retains the iOS 16 OSM clock requests and coherent idle path.
+The donor root image, HFS integration build, graphical display pipeline and HID
+remain to be validated.
 
 Merge `andyleenz/pixel3-ios:develop` into the iPadOS 18 branch as the iOS 16
 port advances. Reuse board changes from those merges in the Darwin 24 stack
