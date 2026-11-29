@@ -434,6 +434,11 @@ def stage_adreno(tree):
          '\tcase kSweetFBSwapWait:\n' + additions(hunks[fb][0]) + '\t\tbreak;\n\tdefault:\n')
     for number in ('0160', '0162', '0169', '0184', '0189'):
         apply(tree, board, number)
+    # Keep the GPU clock worker and its touch and key wakeups together.
+    hid = 'iokit/Kernel/arm/hid/SweetHID.cpp'
+    hunks = apply(tree, board, '0198', {hid: (2,)}, exclude='pexpert/gen/bootargs.c')
+    anchor = '\tif (gSweetButtons && key >= 0 && key < (int)(sizeof(usages) / sizeof(usages[0]))) {\n'
+    edit(tree, hid, anchor, additions(hunks[hid][0]) + anchor)
     # Darwin 24 keeps the in-kernel kmem API in vm_kern_xnu.h.
     for driver in ('blueline_gpu.c', 'blueline_gpu_mem.c'):
         edit(tree, f'bsd/dev/{driver}', '#include <vm/vm_kern.h>\n',

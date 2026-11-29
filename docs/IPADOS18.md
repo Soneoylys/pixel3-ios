@@ -92,6 +92,8 @@ allocations padded to four-row groups for direct Adreno rendering.
 Non-BGRA surfaces keep their requested row stride. With local firmware
 prepared by `tools/fetch-gpu-fw.sh`, pass `--gpu-fw` to the donor
 ADT command to use the same GMU, SQE and ZAP checks as the iOS 16 tools.
+The `bluegpu_dcvs=1` boot argument enables the upstream GPU clock worker
+and touch and key boost.
 GPU presentation and the later display optimizations still need verification
 against the donor system.
 
