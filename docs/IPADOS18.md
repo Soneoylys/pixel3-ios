@@ -123,10 +123,11 @@ The 60 Hz vsync worker follows the panel's TE signal, and IOMobileFramebuffer
 reports presentation timestamps using the upstream FrameInfo interface.
 The DPU's detached app layer uses its own drawable pool and only waits for
 the previous buffers being replaced. The GPU clock floor follows active
-swaps. These paths and their userspace callers still need verification
-against the iPadOS 18 donor. The EAGL backboardd hooks currently use
-QuartzCore addresses validated for iOS 16.7.16. iPadOS 18 needs its own
-verified QuartzCore profile before the same UI rendering path is enabled.
+swaps. The 22H390 display server's accelerated renderer creates a Metal
+context. Its Metal framework still uses the plugin discovery properties
+that the upstream BlueMetal path publishes. The iOS 16 EAGL window-server
+hooks apply to that release's QuartzCore. BlueMetal and the iPadOS 18
+display runtime still need validation.
 
 Merge `andyleenz/pixel3-ios:develop` into the iPadOS 18 branch as the iOS 16
 port advances. Reuse board changes from those merges in the Darwin 24 stack

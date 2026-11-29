@@ -692,6 +692,8 @@ def stage(tree, sweet, hfs=None, target_header=None):
     stage_backlight(tree)
     for number in ('0180', '0216', '0217'):
         apply(tree, REPO / 'xnu' / 'patches', number)
+    # The 22H390 Metal framework still discovers the upstream BlueMetal plugin.
+    apply(tree, REPO / 'xnu' / 'patches', '0215')
     stage_display_timing(tree)
     stage_display_layers(tree)
     stage_power_sensors(tree)
