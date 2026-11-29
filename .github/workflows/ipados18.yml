@@ -1,0 +1,91 @@
+name: iPadOS 18 bring-up
+
+on:
+  push:
+    branches: [codex/ipados18]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ipados18-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+
+jobs:
+  shim:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shim tools
+        run: |
+          brew install lld qemu
+          echo "$(brew --prefix llvm@18)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+      - name: Test the iOS 16 handoff
+        run: p2-shim/test/run-qemu.sh
+      - name: Test the iPadOS 18 handoff
+        run: p2-shim/test/run-qemu.sh 'testkernel ok' ipados18
+
+  darwin24-baseline:
+    name: Build upstream Darwin 24 kernel baseline
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MACOS_VERSION: '15.6'
+      KERNEL_CONFIG: DEVELOPMENT
+      MACHINE_CONFIG: VMAPPLE
+      DXB_SHA: 663906528d1cd5ea8fde7de6f16de73db9511549
+      XNU_SHA: 43a90889846e00bfb5cf1d255cdc0a701a1e05a4
+      KDK_URL: https://github.com/dortania/KdkSupportPkg/releases/download/24G84/Kernel_Debug_Kit_15.6_build_24G84.dmg
+      KDK_SHA256: 3bb6e83abbd5514c2b0ff3be56915ab6c7b18ed358a0db00063581c192b86d4d
+    steps:
+      - name: Fetch the build scripts and public XNU
+        working-directory: ${{ runner.temp }}
+        run: |
+          git init -q dxb
+          git -C dxb fetch -q --depth 1 https://github.com/blacktop/darwin-xnu-build "$DXB_SHA"
+          git -C dxb checkout -q --detach FETCH_HEAD
+          git init -q dxb/xnu
+          git -C dxb/xnu fetch -q --depth 1 https://github.com/apple-oss-distributions/xnu "$XNU_SHA"
+          git -C dxb/xnu checkout -q --detach FETCH_HEAD
+      - name: Stage the macOS 15.6 Kernel Debug Kit
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --location --retry 3 "$KDK_URL" --output kdk.dmg
+          printf '%s  kdk.dmg\n' "$KDK_SHA256" | shasum -a 256 --check
+          mountpoint="$RUNNER_TEMP/kdk-mount"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" kdk.dmg
+          trap 'hdiutil detach "$mountpoint"' EXIT
+          pkgutil --check-signature "$mountpoint/KernelDebugKit.pkg"
+          pkgutil --expand-full "$mountpoint/KernelDebugKit.pkg" kdk-unpacked
+          kdk="$RUNNER_TEMP/KDK_15.6_24G84.kdk"
+          mkdir "$kdk"
+          ditto kdk-unpacked/KDK.pkg/Payload "$kdk"
+          ditto kdk-unpacked/KDK_SDK.pkg/Payload "$kdk"
+          echo "KDKROOT=$kdk" >> "$GITHUB_ENV"
+      - name: Compile the kernel baseline
+        working-directory: ${{ runner.temp }}/dxb
+        run: |
+          # Reuse the pinned builder with the runner's existing Xcode and local KDK.
+          sed '$d' build.sh > build-functions.sh
+          source ./build-functions.sh
+          setup_xcode_toolchain
+          choose_xnu
+          get_xnu
+          patches
+          venv
+          build_bootstrap_cmds
+          build_dtrace
+          build_availabilityversions
+          xnu_headers
+          libsystem_headers
+          libsyscall_headers
+          build_libplatform
+          build_libdispatch
+          build_xnu
+          shasum -a 256 build/xnu.obj/kernel.development.vmapple
