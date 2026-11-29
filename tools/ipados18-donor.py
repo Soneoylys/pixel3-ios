@@ -3,9 +3,10 @@
 
 import argparse
 import plistlib
+import shutil
 import struct
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from zipfile import BadZipFile, ZipFile
 
 import adt
@@ -18,28 +19,57 @@ BOARD = 'J171AP'
 COMPONENTS = ('DeviceTree', 'KernelCache', 'OS', 'Cryptex1,SystemOS', 'Cryptex1,AppOS')
 
 
+def donor_components(archive):
+    manifest = plistlib.loads(archive.read('BuildManifest.plist'))
+    if (manifest.get('ProductVersion'), manifest.get('ProductBuildVersion')) != (VERSION, BUILD):
+        raise ValueError(f'expected iPadOS {VERSION} ({BUILD})')
+    if MODEL not in manifest.get('SupportedProductTypes', ()):
+        raise ValueError(f'restore image does not support {MODEL}')
+
+    identities = [
+        identity for identity in manifest['BuildIdentities']
+        if identity['Info']['DeviceClass'].lower() == BOARD.lower()
+        and identity['Info'].get('RestoreBehavior') == 'Erase'
+    ]
+    if len(identities) != 1:
+        raise ValueError(f'expected one {BOARD} erase-install identity')
+
+    components = identities[0]['Manifest']
+    paths = {key: components[key]['Info']['Path'] for key in COMPONENTS}
+    for name in paths.values():
+        if archive.getinfo(name).is_dir():
+            raise ValueError(f'expected an IPSW file at {name}')
+    return paths
+
+
 def inspect_ipsw(path):
     with ZipFile(path) as archive:
-        manifest = plistlib.loads(archive.read('BuildManifest.plist'))
-        if (manifest.get('ProductVersion'), manifest.get('ProductBuildVersion')) != (VERSION, BUILD):
-            raise ValueError(f'expected iPadOS {VERSION} ({BUILD})')
-        if MODEL not in manifest.get('SupportedProductTypes', ()):
-            raise ValueError(f'restore image does not support {MODEL}')
+        return donor_components(archive)
 
-        identities = [
-            identity for identity in manifest['BuildIdentities']
-            if identity['Info']['DeviceClass'].lower() == BOARD.lower()
-            and identity['Info'].get('RestoreBehavior') == 'Erase'
-        ]
-        if len(identities) != 1:
-            raise ValueError(f'expected one {BOARD} erase-install identity')
 
-        components = identities[0]['Manifest']
-        paths = {key: components[key]['Info']['Path'] for key in COMPONENTS}
-        for name in paths.values():
-            if archive.getinfo(name).is_dir():
-                raise ValueError(f'expected an IPSW file at {name}')
-        return paths
+def extract_ipsw(path, output):
+    with ZipFile(path) as archive:
+        paths = donor_components(archive)
+        filenames = {key: PurePosixPath(name).name for key, name in paths.items()}
+        if (len({name.casefold() for name in filenames.values()}) != len(filenames)
+                or any(not name or name in ('.', '..') or '\\' in name or ':' in name
+                       for name in filenames.values())):
+            raise ValueError('ambiguous donor component filenames')
+
+        output.mkdir()
+        created = []
+        try:
+            for key, name in filenames.items():
+                with archive.open(paths[key]) as source:
+                    with (output / name).open('xb') as target:
+                        created.append(output / name)
+                        shutil.copyfileobj(source, target, length=1024 * 1024)
+        except BaseException:
+            for file in created:
+                file.unlink()
+            output.rmdir()
+            raise
+        return filenames
 
 
 def pixel_adt(path, cpus):
@@ -93,6 +123,9 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     inspect = commands.add_parser('inspect', help='list the selected components of a local IPSW')
     inspect.add_argument('ipsw', type=Path)
+    extract = commands.add_parser('extract', help='extract the selected donor files into a new directory')
+    extract.add_argument('ipsw', type=Path)
+    extract.add_argument('output', type=Path)
     tree = commands.add_parser('adt', help='build a Pixel 3 ADT from the extracted J171AP DeviceTree')
     tree.add_argument('donor_tree', type=Path)
     tree.add_argument('output', type=Path)
@@ -104,6 +137,9 @@ def main():
             print(f'iPadOS {VERSION} ({BUILD}), {MODEL} ({BOARD})')
             for component, path in inspect_ipsw(args.ipsw).items():
                 print(f'{component}: {path}')
+        elif args.command == 'extract':
+            for component, name in extract_ipsw(args.ipsw, args.output).items():
+                print(f'{component}: {args.output / name}')
         else:
             data = adt.serialize(pixel_adt(args.donor_tree, args.cpus))
             with args.output.open('xb') as output:

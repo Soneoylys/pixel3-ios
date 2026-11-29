@@ -18,6 +18,14 @@ The tool checks the build and the J171AP erase-install identity, then prints
 the archive members. The OS and SystemOS images are AEA-wrapped in this build.
 Keep the original IPSW and extracted Apple files in local, ignored storage.
 
+Extract the selected members to a new directory under `work/`. The extractor
+keeps the archive contents as shipped, including the AEA wrappers.
+
+```sh
+python3 tools/ipados18-donor.py extract path/to/iPad_10.2_18.7.12_22H390_Restore.ipsw \
+    work/donor-22H390
+```
+
 On macOS, use the DeviceTree member from that report to make an ADT:
 
 ```sh
