@@ -288,8 +288,24 @@ static void blog(const char *dir, const uint8_t *b, size_t n)
 {
 	static int adv;
 	int is_adv = n > 3 && b[0] == 0x04 && b[1] == 0x3e && (b[3] == 0x02 || b[3] == 0x0d);
-	/* discovery and connection events: always (inquiry result, with RSSI, extended; connection request/complete) */
-	int keep = n > 1 && b[0] == 0x04 && (b[1] == 0x02 || b[1] == 0x22 || b[1] == 0x2f || b[1] == 0x03 || b[1] == 0x04);
+	/* always: discovery, connection and pairing events (02-0b, 0c read remote version,
+	 * 12 role change, 16-18 PIN/link key, 1b max slots, 22/2f inquiry results, 23 read remote ext features, 31-38 SSP, 3d host features,
+	 * LE connection/encryption subevents 01/03/05/0a), link control and link policy host commands (OGF 1, 2),
+	 * and their command status/complete; ACL data with L2CAP signalling (cid 1) or SMP (cid 6). */
+	int keep = 0;
+	if (n > 1 && b[0] == 0x04) {
+		uint8_t e = b[1];
+		keep = (e >= 0x02 && e <= 0x0c) || e == 0x12 || (e >= 0x16 && e <= 0x18) || e == 0x1b || e == 0x22 ||
+		       e == 0x23 || e == 0x2f || (e >= 0x31 && e <= 0x38) || e == 0x3d || e == 0x30;
+		if (e == 0x3e && n > 3) keep = b[3] == 0x01 || b[3] == 0x03 || b[3] == 0x05 || b[3] == 0x0a;
+		if (e == 0x0f && n > 6) keep = (b[6] >> 2) == 1 || (b[6] >> 2) == 2;
+		if (e == 0x0e && n > 5) keep = (b[5] >> 2) == 1 || (b[5] >> 2) == 2;
+	} else if (n > 3 && b[0] == 0x01) {
+		keep = (b[2] >> 2) == 1 || (b[2] >> 2) == 2;
+	} else if (n > 8 && b[0] == 0x02 && (b[2] & 0x30) != 0x10) {
+		uint16_t cid = b[7] | b[8] << 8;
+		keep = cid == 1 || cid == 6;
+	}
 	if (keep || (is_adv ? adv++ < 20 : logged++ < 2000))
 		hex(dir, b, n);
 }

@@ -1650,6 +1650,11 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   BR/EDR paging works. Inquiry: nothing until the Mac's Bluetooth pane was open (discoverable), then one result at
   -54 dBm, the Mac. The empty list before meant nothing nearby was discoverable.
 - mem31: Settings > Bluetooth lists the Mac under DEVICES (10 inquiry results in the scan).
+- Pairing with the Mac (mem31, from the phone's Settings): after a reboot (mem32) Settings shows the Mac under MY
+  DEVICES ("Not Connected", the normal idle state), and the Mac lists the phone (vendor 0x004C, "16.7.0", the NVM
+  BD_ADDR). btup.log has the Mac's two Connection Requests and three phone-side Connection Completes with status 0x0b
+  (Connection Already Exists); the pairing exchange itself was past the log's 2000-packet cap. btup now always logs
+  connection, pairing and SSP events, link control/policy commands and their status, and L2CAP signalling/SMP.
 
 **Bluetooth: bluetoothd on the WCN3990 (0257, `btup --bridge`, mem21-22).** Ported from ios-redfin (MIT): the
 kernel control com.apple.uart.bluetooth + /dev/cu.bluetooth piped to /dev/btbridge, bluetooth/marconi-bt nubs and an
