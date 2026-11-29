@@ -1626,6 +1626,15 @@ calling process instead of mediaserverd. vtenc `inproc`:
 So: H.264 at 640x480 is a usable recording path today (Camera records in mediaserverd, which runs the encoder
 in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p speed.
 
+**Wallpaper gallery: duetexpertd back (mem32-33).** Settings > Wallpaper > Add New Wallpaper opened empty (mem32).
+PosterBoard gets the gallery (`ATXFaceGalleryConfiguration`) from duetexpertd's `com.apple.proactive.FaceSuggestions.xpc`,
+and duetexpertd was in the DENY list (from HackiOS's). mem33 put the stock job back (`work/test/launchd-wp.plist`):
+the gallery fills (Photos, Photo Shuffle, Emoji, Weather, Astronomy, Featured, Collections;
+[screenshot](screenshots/2026-11-30-wallpaper-gallery.png)). duetexpertd started once, no restarts, not in the
+CPU top list. Removed from DENY in `tools/iosroot-tweaks.py` (launchd-build.py uses the same list); the installed
+image keeps the old launchd.plist until the next root build or remigrate. Still wrong: Astronomy tiles draw blank;
+the current-wallpaper previews in Settings are grey.
+
 **Bluetooth: Settings shows it on; RX through the interrupt (0258, mem23-27).**
 - No Bluetooth row in Settings: MobileGestalt computed `bluetooth` false (`bluetooth-le` true). Answered true in
   the cache's CacheExtra, as for the camera tags (cam50): new `tools/mgcache.py` sets answers by key name, new

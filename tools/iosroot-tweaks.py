@@ -49,12 +49,13 @@ MOBILE = 501
 # (hackios-xnu-userland, userland/mkjobs.py): each of these is missing its
 # hardware or service here and crashes or is restarted over and over;
 # syncdefaultsd aborts part-way through the migration pass.
-# (mobileassetd stays: wallpapers and posters come as mobile assets.)
+# (mobileassetd stays: wallpapers and posters come as mobile assets. duetexpertd stays too: its
+# com.apple.proactive.FaceSuggestions.xpc builds the Add New Wallpaper gallery, empty without it; mem33.)
 DENY = ('watchdog', 'CommCenter', 'wifi', 'WiFi', 'bluetooth', 'BTServer', 'locationd', 'softwareupdate',
         'datamigrator', 'backupd', 'thermalmonitord', 'keybagd', 'nfcd', 'biometrickitd', 'pearld',
         'obliterat', 'storage_mounter', 'com.apple.fud', 'sepd', 'seputil', 'camera', 'ReportCrash',
         'osanalytics', 'lockdown', 'audio', 'jetsamproperties', 'purplebuddy', 'restore', 'usb',
-        'accessoryd', 'bird', 'homed', 'routined', 'duetexpertd', 'com.apple.dmd',
+        'accessoryd', 'bird', 'homed', 'routined', 'com.apple.dmd',
         'syncdefaultsd', 'photoanalysisd', 'avconferenced',
         # FairPlay needs the Secure Enclave: fairplayd restarts forever, and checkpointd's call
         # to it never returns, which hangs Photos (and anything else that asks checkpointd).
