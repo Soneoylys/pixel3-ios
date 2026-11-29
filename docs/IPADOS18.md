@@ -50,14 +50,18 @@ sudo tools/mkiosroot.sh --ipados18 work/root-inputs/OS.dmg work/root-inputs/Syst
     work/root-inputs/AppOS.dmg work/ipados18-root.img
 ```
 
-The donor image layout has yet to be verified with the full restore inputs.
+GitHub Actions assembled the 16 GiB HFS+ root from the full 22H390 restore
+inputs. The workflow ran `fsck_hfs` and reopened the image to check the build
+number, launchd, SpringBoard and the ARM64 dyld cache links. The raw image
+remains on the runner during verification.
+[Full donor image build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46316050474)
 
 ## Build and pack the kernel
 
-GitHub Actions built and uploaded `blueline-darwin24-development` from
-`467a654`. Both shim layouts passed. The downloaded kernel also packed
-successfully with the J171AP donor device tree.
-[GitHub Actions build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46314164938)
+GitHub Actions built and uploaded `blueline-darwin24-development` with
+Metal plugin discovery from `f7bf229`. Both shim layouts passed. The
+downloaded kernel also packed successfully with the J171AP donor device tree.
+[Kernel and shim build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46316050342)
 
 Select the Darwin 24 `boot_args` layout when packing the kernel:
 
@@ -126,8 +130,16 @@ the previous buffers being replaced. The GPU clock floor follows active
 swaps. The 22H390 display server's accelerated renderer creates a Metal
 context. Its Metal framework still uses the plugin discovery properties
 that the upstream BlueMetal path publishes. The iOS 16 EAGL window-server
-hooks apply to that release's QuartzCore. BlueMetal and the iPadOS 18
-display runtime still need validation.
+hooks apply to that release's QuartzCore. The iPadOS 18 graphics workflow builds
+the same Mesa and BlueMetal sources against the Blueline GPU ABI. The
+AdrenoMetal frontend carries the responsible-task-ID selector from the 18.7.11
+reference because the 22H390 QuartzCore still sends it. The display runtime
+still needs validation.
+
+The plugin uses the existing installation paths
+`/System/Library/Extensions/BlueMetal.bundle`, `/usr/lib/bluemetal.dylib`
+and `/usr/lib/bluevk.dylib`. The upstream per-process opt-in controls which
+processes get the Adreno-backed Metal device.
 
 Merge `andyleenz/pixel3-ios:develop` into the iPadOS 18 branch as the iOS 16
 port advances. Reuse board changes from those merges in the Darwin 24 stack
