@@ -445,6 +445,23 @@ def stage_adreno(tree):
              '#include <vm/vm_kern_xnu.h>\n')
 
 
+def stage_backlight(tree):
+    board = REPO / 'xnu' / 'patches'
+    fb = 'iokit/Kernel/arm/SweetFramebuffer.cpp'
+    apply(tree, board, '0150', only='iokit/Kernel/arm/BlueBacklight.cpp')
+    hunks = apply(tree, board, '0150', {fb: (2, 5)}, only=fb)
+    anchor = '\tpowerStart();\n'
+    edit(tree, fb, anchor, anchor + additions(hunks[fb][0]))
+    anchor = '\tdefault:\n\t\tbreak;\n\t}\n\n\tfor (uint32_t i = 0; i < args->scalarOutputCount; i++)'
+    edit(tree, fb, anchor,
+         anchor.replace('\tdefault:\n', '\tdefault:\n\t\tblue_bl_iomfb(selector, args, out, &outCount);\n'))
+    anchor = '# tightbeamc generated'
+    edit(tree, FILES, anchor,
+         'iokit/Kernel/arm/BlueBacklight.cpp                              optional iokitcpp\n\n' + anchor)
+    for number in ('0170', '0179'):
+        apply(tree, board, number)
+
+
 def stage(tree, sweet, hfs=None, target_header=None):
     require_pin(tree, XNU)
     require_pin(sweet, SWEET)
@@ -526,6 +543,8 @@ def stage(tree, sweet, hfs=None, target_header=None):
     stage_display_and_input(tree, source)
     stage_display_console(tree, source)
     stage_adreno(tree)
+    stage_backlight(tree)
+    apply(tree, REPO / 'xnu' / 'patches', '0218')
     git(tree, 'diff', '--check', check=True)
 
 
