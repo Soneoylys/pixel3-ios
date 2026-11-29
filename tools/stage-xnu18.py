@@ -588,6 +588,8 @@ def stage_wifi(tree):
     # The SCM transport is shared with LMh. Apply the radio and transport
     # parts here, where the physical modem firmware reads start from UFS.
     apply(tree, board, '0143', {bsd_files: (0,)}, exclude='bsd/dev/blueline_cpufreq.c')
+    edit(tree, 'bsd/dev/blueline_scm.c', '#include <vm/vm_kern.h>\n',
+         '#include <vm/vm_kern_xnu.h>\n')
     edit(tree, bsd_files, ufs,
          'bsd/dev/blueline_wifi.c\t\tstandard\nbsd/dev/blueline_scm.c\t\tstandard\n' + ufs)
     for number in ('0149', '0165', '0166', '0167', '0168', '0172'):
