@@ -1626,6 +1626,23 @@ calling process instead of mediaserverd. vtenc `inproc`:
 So: H.264 at 640x480 is a usable recording path today (Camera records in mediaserverd, which runs the encoder
 in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p speed.
 
+**Bluetooth: bluetoothd on the WCN3990 (0257, `btup --bridge`, mem21-22).** Ported from ios-redfin (MIT): the
+kernel control com.apple.uart.bluetooth + /dev/cu.bluetooth piped to /dev/btbridge, bluetooth/marconi-bt nubs and an
+AppleOLYHAL stand-in, Skywalk pipe privileges; the BlueTool stand-in; their HCI compatibility rules in the bridge.
+Test boots use `tools/launchd-build.py --bluetooth` (bluetoothd with `BT_HCI_TRANSPORT=H4BC:POSIX:com.apple.uart.bluetooth,3000000`,
+BlueTool -> /usr/local/bin/bluetool, com.blueline.btup) and `bluebt=5`.
+- mem21: BlueTool boot/init answered once btup's pid file appeared (18 s); bluetoothd sent 76 commands, all answered,
+  "PoweredOn", then an LE scan: 0x2007, 0x200b, 0x200c all Command Disallowed (0x0c). Cause: bluetoothd had sent LE
+  Read Periodic Advertiser List Size (0x204a), an extended command; the WCN3990 then refuses legacy LE commands, as
+  the 5.0 spec allows. Fix in the bridge: LE features bits 12-13 (extended/periodic advertising) cleared, 0x204a
+  answered locally.
+- mem22: 0x2007/0x200b OK; Set Scan Enable 0x12, own address type random with none set. Fix: random -> public in
+  0x200b/0x2006. With that (pushed, `btup --restart`): scan enable OK, advertising reports flow, 8454 controller
+  packets in ~50 min. bluetoothd 3 %, btup 0.8 % of a core.
+- A launchd-started btup ignored SIGTERM; `--restart` uses SIGKILL. bluesh serves one `run` at a time (a 3000 s
+  bridge run blocked oslog and `done`), so `--restart` now detaches and logs to /private/var/tmp/btup.log.
+Not checked yet: Settings > Bluetooth, classic inquiry, pairing, audio, the real BD_ADDR (still the NVM default).
+
 **Bluetooth: firmware loaded (0256 `/dev/bluebt`, tools/bt/btup, mem20).** The kernel now only exposes the raw
 UART (bring-up on first open; ioctls for the power pulses, baud with the SE6 clock source following, flow control,
 read timeout); `btup` does the Linux btqca sequence from userland, so changes need no reboot. First run:

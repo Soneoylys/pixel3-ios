@@ -4,6 +4,11 @@
  *
  *   btup [RAMPATCH NVM [BAUD]]     default /usr/local/share/bt/crbtfw21.tlv /usr/local/share/bt/crnv21.bin 3200000
  *   btup -v                        power pulses and version read only
+ *   btup --bridge                  bring-up, then bridge iOS's bluetoothd (kernel 0257, bluebt=5): H4 between
+ *                                  /dev/btbridge and the controller; waits up to 90 s for /dev/bluebt
+ *   btup --restart                 the same, after stopping the running bridge (its pid file); once bridging,
+ *                                  bluetoothd is killed so launchd restarts it on the new bridge. Detaches
+ *                                  (bluesh runs one command at a time) and appends to /private/var/tmp/btup.log
  *
  * Steps: power pulses, version read (EDL 0x19), baud change (0xFC48; no Command Complete, a vendor event at the new
  * rate), version read again, rampatch download (243-byte EDL_PATCH TLV segments; the patch header's download mode
@@ -12,6 +17,20 @@
  * logged in hex (segment acks only counted).
  *
  * The firmware files are the phone's stock /vendor/firmware ones, pushed at boot; not in git.
+ *
+ * The bridge's HCI compatibility rules follow ios-redfin's phone/bt/btd.c (MIT, Copyright (c) 2026 dipa-studio):
+ * bluetoothd (H4BC) aborts on some answers of a non-Broadcom controller, so 0x0c5b is answered here and offered in
+ * Read Local Supported Commands (octet 18 bit 3), 0xfd48 gets status 0x01, Qualcomm's own vendor opcodes
+ * (0xFC00/0B/48) are never forwarded (answered with status 0, the sub-opcode and 8 zero bytes), Unknown Command
+ * (0x01) becomes success, and Command Disallowed (0x0c) for the LE scan/advertising commands becomes success.
+ * Added here: the WCN3990 enforces Bluetooth 5's rule that legacy advertising/scan commands are disallowed once
+ * the host used an extended one; bluetoothd sends LE Read Periodic Advertiser List Size (0x204a) and then only
+ * legacy ones (mem21: 0x2007/0x200b/0x200c all 0x0c, so no scan). 0x204a is answered here (size 0) and the LE
+ * features answer has extended and periodic advertising (bits 12, 13) cleared. bluetoothd then scans with own
+ * address type random without setting one (Broadcom keeps its own); the WCN3990 refuses Set Scan Enable with 0x12
+ * (mem22), so own address type random/RPA in Set Scan / Advertising Parameters (0x200b, 0x2006) becomes public.
+ * IBS bytes never reach the host. bluetool (tools/bt/bluetool.c) answers BlueTool's requests once the pid file
+ * below exists.
  *
  * Copyright (c) 2026 pixel3-ios. MIT licence.
  */
@@ -22,6 +41,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -31,6 +53,7 @@
 #define BLUEBT_TIMEOUT	_IOW('B', 4, uint32_t)
 
 #define SEG 243
+#define READY "/private/var/tmp/btd-bridge.pid"	/* bluetool waits for it */
 
 static int fd;
 static uint8_t rb[8192];
@@ -208,13 +231,236 @@ static int download(const char *what, const uint8_t *b, size_t n, int mode)
 	return 0;
 }
 
+/* ---- bridge ---- */
+
+static int bfd = -1;
+static unsigned long n_host, n_ctrl, n_fixed, n_local, n_ibs;
+static uint16_t last_op;
+static uint8_t last_sub;
+static int logged;
+
+static void blog(const char *dir, const uint8_t *b, size_t n)
+{
+	if (logged < 400) {
+		logged++;
+		hex(dir, b, n);
+	}
+}
+
+static void to_host(const uint8_t *b, size_t n)
+{
+	for (int tries = 0; n && tries < 200;) {
+		ssize_t w = write(bfd, b, n);
+		if (w > 0) { b += w; n -= (size_t)w; continue; }
+		if (w < 0 && errno != EAGAIN && errno != EINTR) break;
+		tries++;
+		usleep(1000);
+	}
+	if (n) printf("btup: bridge: %zu bytes for the host dropped\n", n);
+}
+
+/* a Command Complete made here; compat form (status, sub-opcode, 8 zero bytes) when pad */
+static void local_cc(uint16_t op, uint8_t status, int pad)
+{
+	uint8_t e[16] = { 0x04, 0x0e, 4, 1, (uint8_t)op, (uint8_t)(op >> 8), status };
+	size_t n = 7;
+	if (pad) {
+		e[2] = 13;
+		e[7] = last_sub;
+		n = 16;
+	}
+	n_local++;
+	blog("bridge local", e, n);
+	to_host(e, n);
+}
+
+static void bwake(void);
+
+static void host_pkt(uint8_t *b, size_t n)
+{
+	n_host++;
+	blog("host >", b, n);
+	if (b[0] == 0x01) {
+		uint16_t op = (uint16_t)(b[1] | b[2] << 8);
+		last_op = op;
+		last_sub = b[3] ? b[4] : 0;
+		if (op == 0x0c5b) { local_cc(op, 0x00, 0); return; }
+		if (op == 0xfd48) { local_cc(op, 0x01, 0); return; }
+		if ((op == 0x200b || op == 0x2006) && n >= 10 && (b[9] == 1 || b[9] == 3)) {
+			static int said;
+			if (!said++) printf("btup: bridge: own address type %u -> %u in %#06x (no random address set)\n", b[9], b[9] - 1, op);
+			b[9]--;	/* random -> public, RPA-or-random -> RPA-or-public */
+		}
+		if (op == 0x204a) {	/* periodic advertiser list size 0: keeps the controller in legacy mode */
+			uint8_t e[8] = { 0x04, 0x0e, 5, 1, 0x4a, 0x20, 0x00, 0x00 };
+			n_local++;
+			blog("bridge local", e, sizeof(e));
+			to_host(e, sizeof(e));
+			return;
+		}
+		if (op == 0xfc00 || op == 0xfc0b || op == 0xfc48) { local_cc(op, 0x00, 1); return; }
+	}
+	bwake();
+	put(b, n);
+}
+
+static size_t h4_len(const uint8_t *b, size_t n);
+
+static void ctrl_pkt(uint8_t *b, size_t n)
+{
+	n_ctrl++;
+	blog("ctrl <", b, n);
+	if (b[0] == 0x04 && b[1] == 0x0e && n >= 7) {
+		uint16_t op = (uint16_t)(b[4] | b[5] << 8);
+		uint8_t st = b[6];
+		int le = op == 0x2006 || op == 0x2007 || op == 0x200a || op == 0x200b || op == 0x200c;
+		if (st == 0x01) {
+			uint8_t e[16] = { 0x04, 0x0e, 13, b[3], b[4], b[5], 0, op == last_op ? last_sub : 0 };
+			n_fixed++;
+			to_host(e, sizeof(e));
+			return;
+		}
+		if (st == 0x0c && le) {
+			b[6] = 0;
+			n_fixed++;
+		}
+		if (op == 0x2003 && st == 0 && n >= 9)
+			b[8] &= (uint8_t)~0x30;	/* LE features bits 12, 13: extended, periodic advertising */
+		if (op == 0x1002 && st == 0 && n >= 7 + 19)
+			b[7 + 18] |= 0x08;	/* Write_Default_Erroneous_Data_Reporting offered */
+	}
+	to_host(b, n);
+}
+
+/* complete H4 packets at the front of b (type byte included): length or 0 */
+static size_t h4_len(const uint8_t *b, size_t n)
+{
+	switch (b[0]) {
+	case 0x01: return n >= 4 && n >= 4u + b[3] ? 4u + b[3] : 0;
+	case 0x02: return n >= 5 && n >= 5u + (b[3] | b[4] << 8) ? 5u + (b[3] | b[4] << 8) : 0;
+	case 0x03: return n >= 4 && n >= 4u + b[3] ? 4u + b[3] : 0;
+	case 0x04: return n >= 3 && n >= 3u + b[2] ? 3u + b[2] : 0;
+	default: return 1;	/* stray: dropped by the caller */
+	}
+}
+
+/* controller bytes (read timeout 1 ms) to the host; IBS handled here. 1 if anything came */
+static int ctrl_poll(void)
+{
+	ssize_t n = read(fd, rb + rl, sizeof(rb) - rl);
+	if (n > 0) rl += (size_t)n;
+	while (rl) {
+		uint8_t c = rb[0];
+		if (c == 0xfe || c == 0xfd || c == 0xfc) {
+			n_ibs++;
+			asleep = c == 0xfe;
+			if (c == 0xfd) { static const uint8_t ack = 0xfc; put(&ack, 1); }
+			memmove(rb, rb + 1, --rl);
+			continue;
+		}
+		size_t k = h4_len(rb, rl);
+		if (!k) break;
+		if (c < 2 || c > 4) printf("btup: bridge: controller stray byte %02x\n", c);
+		else ctrl_pkt(rb, k);
+		memmove(rb, rb + k, rl -= k);
+	}
+	return n > 0;
+}
+
+/* wake the controller before host data: 0xFD, then forward what comes until the 0xFC (at most 100 ms) */
+static void bwake(void)
+{
+	if (!asleep) return;
+	static const uint8_t w = 0xfd;
+	put(&w, 1);
+	double end = now() + 0.1;
+	while (asleep && now() < end) ctrl_poll();
+	if (asleep) { printf("btup: bridge: no wake ack\n"); asleep = 0; }
+}
+
+static int restart_btd;
+
+static void kill_named(const char *name)
+{
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0 };
+	size_t len = 0;
+	if (sysctl(mib, 3, NULL, &len, NULL, 0)) return;
+	struct kinfo_proc *kp = malloc(len);
+	if (!kp || sysctl(mib, 3, kp, &len, NULL, 0)) { free(kp); return; }
+	for (size_t i = 0; i < len / sizeof(*kp); i++)
+		if (!strcmp(kp[i].kp_proc.p_comm, name))
+			printf("btup: kill %s %d: %s\n", name, kp[i].kp_proc.p_pid,
+			    kill(kp[i].kp_proc.p_pid, SIGKILL) ? strerror(errno) : "ok");
+	free(kp);
+}
+
+static int bridge(void)
+{
+	bfd = open("/dev/btbridge", O_RDWR | O_NONBLOCK);
+	if (bfd < 0) { printf("btup: /dev/btbridge: %s (boot with bluebt=5)\n", strerror(errno)); return 1; }
+	FILE *f = fopen(READY, "w");
+	if (f) { fprintf(f, "%d\n", (int)getpid()); fclose(f); chmod(READY, 0644); }
+	printf("btup: bridge: /dev/btbridge <-> WCN3990, %s written\n", READY);
+	if (restart_btd) kill_named("bluetoothd");
+	set(BLUEBT_TIMEOUT, 1);
+	static uint8_t hb[4096];
+	size_t hl = 0;
+	double t_stat = now() + 30;
+	for (;;) {
+		int busy = 0;
+		ssize_t n = read(bfd, hb + hl, sizeof(hb) - hl);
+		if (n < 0 && errno != EAGAIN && errno != EINTR) { printf("btup: bridge read: %s\n", strerror(errno)); break; }
+		if (n > 0) { hl += (size_t)n; busy = 1; }
+		for (size_t k; hl && (k = h4_len(hb, hl));) {
+			if (hb[0] < 1 || hb[0] > 4 || hb[0] == 4) printf("btup: bridge: host stray byte %02x\n", hb[0]);
+			else host_pkt(hb, k);
+			memmove(hb, hb + k, hl -= k);
+		}
+		if (ctrl_poll()) busy = 1;
+		if (now() > t_stat) {
+			t_stat = now() + 60;
+			printf("btup: bridge: %lu host packets, %lu controller packets, %lu local answers, %lu fixed, %lu IBS\n",
+			    n_host, n_ctrl, n_local, n_fixed, n_ibs);
+		}
+		if (!busy) usleep(2000);
+	}
+	unlink(READY);
+	return 1;
+}
+
 int main(int argc, char **argv)
 {
+	int restart = argc > 1 && !strcmp(argv[1], "--restart");
+	int br = restart || (argc > 1 && !strcmp(argv[1], "--bridge"));
+	if (br) { argc--; argv++; }
+	if (restart) {
+		FILE *pf = fopen(READY, "r");
+		int pid = 0;
+		if (pf) { if (fscanf(pf, "%d", &pid) != 1) pid = 0; fclose(pf); }
+		if (pid > 1 && pid != getpid()) {
+			printf("btup: stopping bridge pid %d: %s\n", pid, kill(pid, SIGKILL) ? strerror(errno) : "ok");
+			usleep(500000);
+		}
+		unlink(READY);
+		restart_btd = 1;
+		pid = fork();
+		if (pid) { printf("btup: bridge restarting as pid %d, log /private/var/tmp/btup.log\n", pid); return pid < 0; }
+		setsid();
+		int lf = open("/private/var/tmp/btup.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+		if (lf >= 0) { dup2(lf, 1); dup2(lf, 2); close(lf); }
+		int nf = open("/dev/null", O_RDONLY);
+		if (nf >= 0) { dup2(nf, 0); close(nf); }
+	}
 	const char *patch = argc > 2 ? argv[1] : "/usr/local/share/bt/crbtfw21.tlv";
 	const char *nvm = argc > 2 ? argv[2] : "/usr/local/share/bt/crnv21.bin";
 	uint32_t baud = argc > 3 ? (uint32_t)atoi(argv[3]) : 3200000;
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	fd = open("/dev/bluebt", O_RDWR);
+	for (int i = 0; br && fd < 0 && (errno == ENOENT || errno == EBUSY) && i < 90; i++) {	/* made 20 s into the
+		boot; busy while a stopped bridge exits */
+		sleep(1);
+		fd = open("/dev/bluebt", O_RDWR);
+	}
 	if (fd < 0) { printf("btup: /dev/bluebt: %s\n", strerror(errno)); return 1; }
 	if (set(BLUEBT_PULSE, 0)) return 1;
 	if (version()) return 1;
@@ -255,5 +501,5 @@ int main(int argc, char **argv)
 		    ev[12] | ev[13] << 8, ev[10] | ev[11] << 8);
 	drain(0.2);
 	printf("btup: done\n");
-	return 0;
+	return br ? bridge() : 0;
 }

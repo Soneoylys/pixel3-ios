@@ -192,6 +192,20 @@ The probe's reads stop at a byte count, so replies spill into the next read; the
 19 segments, stock file unedited; HCI Reset OK; Read Local Version after patch: HCI/LMP 9, subversion 0x2be. BD_ADDR
 reads the NVM default 39:90:21:74:07:00. After setup the controller sends IBS sleep (0xFE).
 
+## Result: bluetoothd connected (0257 + `btup --bridge`, mem21-22)
+Ported from ios-redfin: kernel control com.apple.uart.bluetooth and /dev/cu.bluetooth piped to /dev/btbridge,
+"bluetooth"/"marconi-bt" nubs with the D22AP node's properties, an AppleOLYHAL stand-in, the Skywalk pipe
+privileges; BlueTool replaced by `tools/bt/bluetool` (answers boot/init with result 0); bluetoothd gets
+`BT_HCI_TRANSPORT=H4BC:POSIX:com.apple.uart.bluetooth,3000000` (`tools/launchd-build.py --bluetooth`).
+- bluetoothd's init: 76 commands (Reset, reads, event masks, name, EIR, Broadcom vendor commands answered or
+  fixed by the bridge), then "Power state changed: PoweredOn" and an LE scan request.
+- WCN3990 enforces the Bluetooth 5 legacy/extended split: after LE Read Periodic Advertiser List Size (0x204a),
+  0x2007/0x200b/0x200c returned Command Disallowed. Fix: LE features bits 12-13 cleared, 0x204a answered locally.
+- Set Scan Enable then returned 0x12: own address type random with no random address set. Fix: random -> public
+  in 0x200b/0x2006.
+- Result: scan enable succeeds, advertising reports flow (8454 controller packets in ~50 min). bluetoothd 3% and
+  btup 0.8% of a core while scanning.
+
 ## 5. Recommended first milestone
 **"Version read + HCI Reset + Read Local Version over UART6 from a kernel test, at 115200, no firmware."**
 Most of WCN3990's ROM answers HCI without the patch (Linux sends the 0xFC00/0x19 version read before any

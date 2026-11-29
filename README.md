@@ -80,12 +80,12 @@ partition.
 | Audio | **iOS plays through the speaker** (startup sound, ringtone previews). HackiOS's RedwoodAudio HAL plug-in writes to `/dev/redwood-audio`; the kernel feeds the ADSP (ASM → ADM → AFE quaternary TDM) and the two CS35L36 amps, with iOS's volume as a gain. On by default (`bluesnd=0` turns it off). No microphone or headset yet |
 | Camera | **Both cameras take a picture in the kernel** (test boots only, `bluecam=1` rear / `2` front, `bluecam_stream=3`): the sensor streams RAW10 over 4-lane CSI-2 (front IMX355 820x616 on CSIPHY2, rear IMX363 2x2-binned 2016x1512 on CSIPHY0), the CSID and IFE-lite write a frame to memory, and the kernel saves it as a colour snap. No rear focus yet. `/dev/blueline-camera` (kernel 0233) streams the rear sensor at 30 fps to userland (`tools/camera/camtest`). In iOS, mediaserverd loads our capture plug-in (`tools/camera/bluecam`), AVFoundation lists "Back Camera", and an app's `AVCaptureVideoDataOutput` gets the rear sensor's frames at 30 fps, 1920x1080 BGRA (converted on the CPU in 6-7 ms a frame). The stock Camera app shows a live preview from the sensor at 30 fps (jetsam limit and stabilisation keys changed, `tools/camera/camera-plists.py`; planar IOSurfaces fixed, 0247). No photos, focus or front camera in iOS |
 | Passcode | Test boots with `bluepasscode=1` (0246): Settings sets a passcode, the phone locks when the display goes off, swipe up shows the keypad, a wrong code is rejected and the right one unlocks. With `bluepasscode=2` (0253, 0254) it is saved in keybagd's systembag.kb and survives a reboot: the phone starts locked and SpringBoard's keypad unlocks it (mem14). Salted digest, no Secure Enclave |
-| Bluetooth | Controller only (`bluebt=1`, 0255/0256, `tools/bt/btup`): the WCN3990 runs its stock firmware over GENI UART6 at 3.2 Mbaud (rampatch + NVM download, HCI Reset, Bluetooth 5.0). Not connected to iOS's bluetoothd yet |
+| Bluetooth | Test boots only (`bluebt=5`, 0255-0257, `tools/bt`, `tools/launchd-build.py --bluetooth`): the WCN3990 runs its stock firmware over GENI UART6 at 3.2 Mbaud; iOS's bluetoothd initialises it through `btup --bridge`, reports powered on and LE scanning receives advertisements. Pairing, Settings UI, audio and the real BD_ADDR not checked yet |
 | Other | Haptics, modem boot (no cellular data yet) |
 | USB | Device mode (DWC3, CDC-ECM) with `sweetusb=2`: a live kernel log, file and command servers, and `bluesh` for running programs on the phone |
 | Logs | The kernel console in a ring on `userdata`, read from LineageOS recovery, or live over USB |
 
-**Not working yet:** the UI on Metal (backboardd still uses GL; Metal and `CARenderer` work for processes that opt in), 5 GHz Wi-Fi, microphone, the camera in iOS, Bluetooth in iOS, cellular data, sensors, Face ID / SEP (and so
+**Not working yet:** the UI on Metal (backboardd still uses GL; Metal and `CARenderer` work for processes that opt in), 5 GHz Wi-Fi, microphone, the camera in iOS, Bluetooth pairing and audio, cellular data, sensors, Face ID / SEP (and so
 FairPlay: App Store apps).
 
 ## Roadmap
@@ -260,6 +260,9 @@ This builds directly on other people's work:
   daemon findings, and the bit-banging idea.
 - [ios-raphael](https://github.com/Gsjsjzhznsz/ios-raphael): the ST FTS event format and the battery
   registration name.
+- [ios-redfin](https://github.com/DenialOfGravity/ios-redfin) (Pixel 5, MIT): the bluetoothd transport
+  (kernel control, nubs, Skywalk privileges; 0257), the BlueTool stand-in (`tools/bt/bluetool.c`) and the HCI
+  compatibility rules in `btup --bridge`.
 - Linux (`gcc-sdm845.c`, `gpi.c`, `i2c-qcom-geni.c`, `cmd-db.c`, `rpmh-rsc.c`, `arm-smmu-qcom.c`, ath10k) and
   Google's Pixel 3 FTM5 driver, used as hardware references.
 
