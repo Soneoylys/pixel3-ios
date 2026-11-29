@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage the iOS 16 SDM845 CPU, interrupt and console paths on Darwin 24."""
+"""Stage iOS 16 Blueline drivers and their Darwin 24 adaptations."""
 
 import argparse
 import os
@@ -31,16 +31,16 @@ def require_pin(tree, commit):
         raise ValueError(f'{tree}: expected a clean checkout')
 
 
-def apply(tree, directory, number, moved=None, exclude=None):
+def apply(tree, directory, number, moved=None, exclude=None, only=None):
     patch, = directory.glob(f'{number}-*.patch')
     moved = moved or {}
     saved = {}
     kept = []
-    content = patch.read_text(encoding='utf-8')
+    content = patch.read_text(encoding='utf-8', errors='surrogateescape')
     section = r'^diff --git ' if content.startswith('diff --git ') else r'^--- '
     for diff in re.split(f'(?={section})', content, flags=re.MULTILINE)[1:]:
         name, = re.findall(r'^\+\+\+ b/(.+)$', diff, flags=re.MULTILINE)
-        if name == exclude:
+        if name == exclude or (only and name != only):
             continue
         if name not in moved:
             kept.append(diff)
@@ -53,8 +53,11 @@ def apply(tree, directory, number, moved=None, exclude=None):
             kept.append(header + ''.join(remaining))
     if saved.keys() != moved.keys():
         raise ValueError(f'{patch.name}: missing moved hunk')
+    if only and not kept:
+        raise ValueError(f'{patch.name}: no changes for {only}')
     if kept:
-        result = git(tree, 'apply', '--whitespace=nowarn', '-', input=''.join(kept).encode(),
+        result = git(tree, 'apply', '--whitespace=nowarn', '-',
+                     input=''.join(kept).encode('utf-8', errors='surrogateescape'),
                      capture_output=True)
         if result.returncode:
             raise ValueError(f'{patch.name}: {result.stderr.decode()}')
@@ -274,6 +277,42 @@ def stage_hfs(tree, source, hfs, target_header):
          + additions(options) + 'endif\n')
 
 
+def stage_display_and_input(tree, source):
+    catalog = 'iokit/KernelConfigTables.cpp'
+    framebuffer = 'iokit/Kernel/arm/SweetFramebuffer.cpp'
+    board = REPO / 'xnu' / 'patches'
+    for number in ('0046', '0058'):
+        # Relocate the original built-in service registrations, retaining the
+        # upstream IOSurface, display and HID service implementations.
+        hunks = apply(tree, source, number, {FILES: (0,), catalog: (0,)})
+        anchor = '# tightbeamc generated'
+        edit(tree, FILES, anchor, additions(hunks[FILES][0]) + '\n' + anchor)
+        anchor = "#endif\n    \"   {\"\n    \"     'IOClass'         = IOPanicPlatform;\""
+        edit(tree, catalog, anchor, additions(hunks[catalog][0]) + anchor)
+        if number == '0046':
+            # Retain the framebuffer counter used by 0056. The remainder of
+            # the process-sampler patch is independent of display timing.
+            apply(tree, source, '0054', only=framebuffer)
+            apply(tree, source, '0056')
+
+    apply(tree, source, '0061')
+    apply(tree, board, '0102')
+    bsd_files = 'bsd/conf/files'
+    driver = 'bsd/dev/sweet_ufs.c'
+    for number, device in (('0104', 'keys'), ('0105', 'touch')):
+        apply(tree, board, number, {bsd_files: (0,), driver: (0, 1)})
+        edit(tree, bsd_files, 'bsd/dev/sweet_ufs.c',
+             f'bsd/dev/blueline_{device}.c\t\tstandard\nbsd/dev/sweet_ufs.c')
+        edit(tree, driver, '#define REG_CAP',
+             f'extern void blueline_{device}_init(void);\n\n#define REG_CAP')
+    anchor = '\tblueline_cpufreq_init();\n'
+    edit(tree, driver, anchor, anchor + '\tblueline_keys_init();\n\tblueline_touch_init();\n')
+    # Keep PMIC volume input, FTM5 initialization, panel fitting, edge
+    # gestures and interrupt delivery together as in the iOS 16 port.
+    for number in ('0109', '0113', '0114', '0115', '0118', '0121'):
+        apply(tree, board, number)
+
+
 def stage(tree, sweet, hfs=None, target_header=None):
     require_pin(tree, XNU)
     require_pin(sweet, SWEET)
@@ -349,6 +388,7 @@ def stage(tree, sweet, hfs=None, target_header=None):
     stage_storage(tree, source)
     if hfs:
         stage_hfs(tree, source, hfs, target_header)
+    stage_display_and_input(tree, source)
     git(tree, 'diff', '--check', check=True)
 
 

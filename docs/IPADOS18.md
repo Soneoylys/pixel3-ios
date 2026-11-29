@@ -57,8 +57,14 @@ PSCI startup, framebuffer console, UFS root transport and built-in HFS
 registration. The source is the pinned `ios-sweet` stack and this project's
 0100, 0101, 0106 and 0112 patches, adapted to the public Darwin 24 assembly and
 pmap. SDM845 retains the iOS 16 OSM clock requests and coherent idle path.
-The donor root image, HFS integration build, graphical display pipeline and HID
-remain to be validated.
+
+The staging script also carries the iOS 16 IOSurface and framebuffer
+services, throttled CPU presentation, and the fitted panel path from patches
+0046, 0056, 0061 and 0115. The included power and volume keys and FTM5 touch
+path run through the upstream HID event services, including board polling
+fallback, edge gestures and the TLMM interrupt. Source staging is verified.
+The Darwin 24 compile and iPadOS 18 runtime ABI still need validation, and
+the Adreno and zero-copy scanout optimizations are still being ported.
 
 Merge `andyleenz/pixel3-ios:develop` into the iPadOS 18 branch as the iOS 16
 port advances. Reuse board changes from those merges in the Darwin 24 stack
