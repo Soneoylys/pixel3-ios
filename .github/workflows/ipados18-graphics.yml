@@ -35,12 +35,17 @@ jobs:
           git init -q "$translator"
           git -C "$translator" fetch -q --depth 1 https://github.com/UniXNU/metal2vulkan.git "$M2V_SHA"
           git -C "$translator" checkout -q --detach FETCH_HEAD
-          brew install bison flex rustup
+          brew install bison rustup
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
           "$(brew --prefix rustup)/bin/rustup" toolchain install 1.98.0 --profile minimal --target aarch64-apple-ios
       - name: Build Mesa on the Blueline GPU ABI
-        run: VK=1 PYTHON="$(command -v python3)" gpu/mesa-ios/build-mesa-ios.sh
+        run: |
+          # Use Apple's flex 2.6.4 as on the upstream build host. Newer flex
+          # generates POSIX-only feature macros that hide Darwin declarations.
+          path="$RUNNER_TEMP/mesa-tools"
+          mkdir -p "$path"
+          ln -s /usr/bin/flex "$path/flex"
+          PATH="$path:$PATH" VK=1 PYTHON="$(command -v python3)" gpu/mesa-ios/build-mesa-ios.sh
       - name: Build the Metal plugin and frontend
         run: |
           gpu/metal/build-metal.sh
