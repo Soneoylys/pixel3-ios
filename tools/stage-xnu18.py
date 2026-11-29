@@ -434,6 +434,10 @@ def stage_adreno(tree):
          '\tcase kSweetFBSwapWait:\n' + additions(hunks[fb][0]) + '\t\tbreak;\n\tdefault:\n')
     for number in ('0160', '0162', '0169', '0184', '0189'):
         apply(tree, board, number)
+    # Darwin 24 keeps the in-kernel kmem API in vm_kern_xnu.h.
+    for driver in ('blueline_gpu.c', 'blueline_gpu_mem.c'):
+        edit(tree, f'bsd/dev/{driver}', '#include <vm/vm_kern.h>\n',
+             '#include <vm/vm_kern_xnu.h>\n')
 
 
 def stage(tree, sweet, hfs=None, target_header=None):
