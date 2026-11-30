@@ -51,6 +51,8 @@ jobs:
         run: p2-shim/test/run-qemu.sh
       - name: Test the iPadOS 18 handoff
         run: p2-shim/test/run-qemu.sh 'testkernel ok' ipados18
+      - name: Build the production Pixel 3 shim
+        run: p2-shim/build.sh p2-shim/out/testpayload.bin
 
   root-layout:
     name: Check the iPadOS 18 root image layout
