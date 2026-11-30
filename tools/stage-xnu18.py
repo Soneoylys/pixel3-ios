@@ -647,6 +647,31 @@ def stage_cpu_scaling(tree):
          additions(hunks[hid][0]) + '\tif (gSweetButtons')
 
 
+def stage_cpu_idle(tree):
+    board = REPO / 'xnu' / 'patches'
+    ufs = 'bsd/dev/sweet_ufs.c'
+    init = 'osfmk/arm/arm_init.c'
+    cpu = f'{ARM}/cpu.c'
+    hunks = apply(tree, board, '0210', {ufs: (0, 1), init: (0,), cpu: (0,)})
+    anchor = 'extern void blueline_cpufreq_init(void);\n'
+    edit(tree, ufs, anchor, anchor + additions(hunks[ufs][0]))
+    anchor = '\tblueline_cpufreq_init();\n'
+    edit(tree, ufs, anchor, anchor + additions(hunks[ufs][1]))
+    anchor = '\tfiq_context_init(FALSE);\n\n\tcpu_idle_exit(TRUE);'
+    edit(tree, init, anchor, '\tfiq_context_init(FALSE);\n\n' +
+         additions(hunks[init][0]) + '\tcpu_idle_exit(TRUE);')
+    anchor = '/*\n *\tRoutine:\tcpu_idle\n'
+    edit(tree, cpu, anchor, additions(hunks[cpu][0]) + anchor)
+    # The one-core bring-up profile leaves CPU suspend and its hardware probes off.
+    driver = f'{ARM}/blueline_idle.c'
+    disabled = ('\tif (mode <= 0) {\n'
+                '\t\tprintf(TAG "off (bluecpu_idle=1 to power idle cores down)\\n");\n'
+                '\t\treturn;\n\t}\n')
+    edit(tree, driver, disabled, '')
+    anchor = '\tint64_t ver = psci_call(PSCI_VERSION, 0, 0, 0);\n'
+    edit(tree, driver, anchor, disabled + '\n' + anchor)
+
+
 def stage_speaker(tree):
     board = REPO / 'xnu' / 'patches'
     files = 'bsd/conf/files'
@@ -782,6 +807,7 @@ def stage(tree, sweet, hfs=None, target_header=None):
     stage_power_sensors(tree)
     stage_wifi(tree)
     stage_cpu_scaling(tree)
+    stage_cpu_idle(tree)
     stage_speaker(tree)
     stage_haptics(tree)
     git(tree, 'diff', '--check', check=True)

@@ -121,6 +121,11 @@ pmap. SDM845 retains the iOS 16 OSM clock requests and coherent idle path.
 The staging script also carries upstream's load-based CPU governor,
 including per-cluster idle accounting, touch and key boost and the optional
 LMh thermal guard.
+Upstream patch 0210 adds optional PSCI CPU suspend and the broadcast timer
+that wakes a core for its next deadline. `bluecpu_idle=1` selects core
+suspend and `bluecpu_idle=2` also permits platform-coordinated cluster
+suspend. The stock boot profile leaves both modes off pending device
+validation.
 
 The staging script also carries the iOS 16 IOSurface and framebuffer
 services, throttled CPU presentation, and the fitted panel path from patches
