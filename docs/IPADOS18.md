@@ -233,9 +233,10 @@ The 22H390 framebuffer client sends a 0x514-byte swap record to selector 5.
 The kernel translates its swap ID, surface IDs, rectangles and layer mask
 into the record consumed by the upstream CPU and DPU paths. The
 0x46c-byte format remains accepted.
-The 22H390 IOSurface client expects a separate `0xc68`-byte allocation
-and lookup result with 64-bit geometry and `0x98`-byte plane records.
-The staged kernel writes that layout and keeps upstream's plane spacing,
+The 22H390 IOSurface client checks a `0x28`-byte limits reply when opening
+the connection. It expects a `0xc68`-byte allocation and lookup result
+with 64-bit geometry and `0x98`-byte plane records. The staged kernel
+writes both layouts and keeps upstream's plane spacing,
 single-release behavior and use counts. BlueMetal holds each submitted
 surface through command buffer completion, allowing pools to avoid reusing
 buffers while the GPU still references them.

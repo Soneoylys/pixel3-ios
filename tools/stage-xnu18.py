@@ -665,6 +665,14 @@ def stage_surface_abi(tree):
 \t}''')
     edit(tree, surface, "/* IOSurface.framework's lock result (copied to IOSurfaceClient + 0x68). */",
          "/* 22H390 IOSurface.framework's lock result (copied to IOSurfaceClient + 0x70). */")
+    # The client checks the limits version before using this connection.
+    edit(tree, surface, 'limits: struct out 0x18, u16 at +0x16', 'limits: struct out 0x28, u16 at +0x22')
+    edit(tree, surface, '\t\tuint8_t limits[0x18] = { 0 };', '\t\tuint8_t limits[0x28] = { 0 };')
+    edit(tree, surface, '\t\tlimits[0x16] = 1;',
+         '\t\tput64(limits, 0x08, SWEET_SURFACE_MAX_ALLOC);\n'
+         '\t\tput64(limits, 0x10, SWEET_SURFACE_MAX_DIM);\n'
+         '\t\tput64(limits, 0x18, SWEET_SURFACE_MAX_DIM);\n'
+         '\t\tlimits[0x22] = 1;')
 
 
 def stage_power_sensors(tree):
