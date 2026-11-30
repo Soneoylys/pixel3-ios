@@ -494,7 +494,7 @@ def stage_backlight(tree):
     anchor = '# tightbeamc generated'
     edit(tree, FILES, anchor,
          'iokit/Kernel/arm/BlueBacklight.cpp                              optional iokitcpp\n\n' + anchor)
-    for number in ('0170', '0179'):
+    for number in ('0170', '0179', '0260', '0261', '0262'):
         apply(tree, board, number)
 
 

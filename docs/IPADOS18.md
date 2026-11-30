@@ -170,6 +170,10 @@ IOSurface fences for user-pointer imports.
 The `bluegpu_dcvs=1` boot argument enables the upstream GPU clock worker
 and touch and key boost. The display stack also carries the upstream
 brightness service and cached CPU composition for overlapping layers.
+Upstream patches 0260–0262 publish the panel brightness in millinits and
+the slider curve and calibration read by CoreBrightness. The donor's
+CoreBrightness uses the two calibration properties. Slider behavior with
+thermal management still needs device validation.
 The 60 Hz vsync worker follows the panel's TE signal, and IOMobileFramebuffer
 reports presentation timestamps using the upstream FrameInfo interface.
 The 22H390 framebuffer client sends a 0x514-byte swap record to selector 5.
