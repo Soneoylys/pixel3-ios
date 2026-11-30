@@ -673,6 +673,32 @@ def stage_cpu_scaling(tree):
          additions(hunks[hid][0]) + '\tif (gSweetButtons')
 
 
+def stage_smp_fault_recovery(tree):
+    board = REPO / 'xnu' / 'patches'
+    sleh = f'{ARM}/sleh.c'
+    implementation, call = apply(tree, board, '0117', {sleh: (0, 1)})[sleh]
+    implementation = additions(implementation).replace('uint32_t esr,', 'uint64_t esr,')
+    implementation = implementation.replace('esr %#x fsc', 'esr %#llx fsc')
+    implementation = implementation.replace(
+        '#if defined(SWEET)\n',
+        '#if defined(SWEET) && (DEVELOPMENT || DEBUG)\n'
+        'TUNABLE(bool, sweet_fault_loop_enabled, "sdm845-fault-loop", false);\n\n',
+    )
+    anchor = 'static void\nhandle_user_abort(arm_saved_state_t *state, uint64_t esr,'
+    edit(tree, sleh, anchor, implementation + anchor)
+    # Only retry the successfully serviced translation/write fault seen upstream.
+    call = additions(call).replace('defined(SWEET)', 'defined(SWEET) && (DEVELOPMENT || DEBUG)')
+    call = call.replace(
+        '\t\tsweet_fault_loop_check(thread, esr, fault_addr, fault_code, result);',
+        '\t\tif (sweet_fault_loop_enabled && result == KERN_SUCCESS &&\n'
+        '\t\t    (fault_type & VM_PROT_WRITE) && is_translation_fault(fault_code)) {\n'
+        '\t\t\tsweet_fault_loop_check(thread, esr, vm_fault_addr, fault_code, result);\n'
+        '\t\t}',
+    )
+    anchor = '\t\tif (result == KERN_SUCCESS || result == KERN_ABORTED) {\n'
+    edit(tree, sleh, anchor, call + anchor)
+
+
 def stage_cpu_idle(tree):
     board = REPO / 'xnu' / 'patches'
     ufs = 'bsd/dev/sweet_ufs.c'
@@ -834,6 +860,7 @@ def stage(tree, sweet, hfs=None, target_header=None):
     stage_power_sensors(tree)
     stage_wifi(tree)
     stage_cpu_scaling(tree)
+    stage_smp_fault_recovery(tree)
     stage_cpu_idle(tree)
     stage_speaker(tree)
     stage_haptics(tree)

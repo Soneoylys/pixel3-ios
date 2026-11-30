@@ -137,6 +137,11 @@ to consume those caches.
 The staging script also carries upstream's load-based CPU governor,
 including per-cluster idle accounting, touch and key boost and the optional
 LMh thermal guard.
+Upstream patch 0117 covers the repeated write-translation stall observed
+in eight-core boots. `sdm845-fault-loop=1` enables it in development and
+debug kernels. After 10,000 repeated successful faults at the same address,
+the handler logs the hardware translation and invalidates that address from
+the TLBs across cores. The one-core boot profile leaves the option disabled.
 Upstream patch 0210 adds optional PSCI CPU suspend and the broadcast timer
 that wakes a core for its next deadline. `bluecpu_idle=1` selects core
 suspend and `bluecpu_idle=2` also permits platform-coordinated cluster
