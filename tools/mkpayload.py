@@ -31,6 +31,7 @@ Payload layout (little endian):
   0x2a8 (v1) or 0x448 (v2): seg[nsegs]: u64 vmaddr, vmsize, data_off, data_size
 """
 import argparse
+import hashlib
 import os
 import struct
 import sys
@@ -39,6 +40,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import adt  # noqa: E402
 
 MAGIC = b'PIXEL3PL'
+IPADOS18_TRUST_CACHE_SHA256 = 'f88df9c3b2fe529b49097a143ca53969a2de188ffbce6f3e6688693bbd740b74'
 HDR = struct.Struct('<8sII7Q608s')
 HDR_IPADOS18 = struct.Struct('<8sII7Q1024s')
 SEG = struct.Struct('<4Q')
@@ -142,7 +144,11 @@ def chosen_dram(root):
             struct.unpack('<Q', chosen.get('dram-size'))[0])
 
 
-def build(kernel, adt_blob, cmdline, ramdisk=None, *, boot_args='ios16'):
+def build(kernel, adt_blob, cmdline, ramdisk=None, *, boot_args='ios16', trust_cache=None):
+    if trust_cache is not None:
+        if (boot_args != 'ipados18'
+                or hashlib.sha256(trust_cache).hexdigest() != IPADOS18_TRUST_CACHE_SHA256):
+            sys.exit('TrustCache requires the pinned 22H390 donor bundle and iPadOS 18 boot arguments.')
     version, header, line_size = {
         'ios16': (1, HDR, 608),
         'ipados18': (2, HDR_IPADOS18, 1024),
@@ -171,6 +177,21 @@ def build(kernel, adt_blob, cmdline, ramdisk=None, *, boot_args='ios16'):
         sys.exit('ADT dram-base/size must be 32 MiB aligned')
 
     pieces = [(va, vs, bytes(m.data[fo:fo + fs])) for _, va, vs, fo, fs in segs]
+    tc = None
+    if trust_cache is not None:
+        # Darwin 24 expects TrustCache below the lowest kernel segment.
+        reserved = -(-len(trust_cache) // PAGE) * PAGE
+        lowest = min(va for _, va, _, _, _ in segs)
+        address = (lowest & ~(PAGE - 1)) - reserved
+        if address < virt_base:
+            sys.exit('No room below the kernel for the donor TrustCache.')
+        mmap = root.child('chosen').child('memory-map')
+        if mmap.get('TrustCache') is not None:
+            sys.exit('ADT already has a TrustCache')
+        tc = (address - virt_base + dram_base, len(trust_cache))
+        mmap.set('TrustCache', adt.u64(*tc))
+        pieces.append((address, reserved, trust_cache))
+
     rd = None
     if ramdisk:
         size = -(-len(ramdisk) // PAGE) * PAGE
@@ -181,6 +202,7 @@ def build(kernel, adt_blob, cmdline, ramdisk=None, *, boot_args='ios16'):
         if mmap.get('RAMDisk') is not None:
             sys.exit('ADT already has a RAMDisk')
         mmap.set('RAMDisk', adt.u64(*rd))
+    if tc or rd:
         adt_blob = adt.serialize(root)
 
     # The ADT and boot_args (one page) go right after kernel_end; all of it
@@ -212,6 +234,8 @@ def build(kernel, adt_blob, cmdline, ramdisk=None, *, boot_args='ios16'):
         'kernel_end  0x%x (pa 0x%x)' % (kernel_end, kernel_end - virt_base + dram_base),
         'adt         %d bytes' % len(adt_blob),
     ]
+    if tc:
+        report.append('trust-cache pa 0x%x size 0x%x' % tc)
     if rd:
         report.append('ramdisk     pa 0x%x size 0x%x' % rd)
     report += ['  %-16s 0x%x +0x%x' % (n, va, vs) for n, va, vs, _, _ in segs]
@@ -226,10 +250,12 @@ if __name__ == '__main__':
     ap.add_argument('out')
     ap.add_argument('--cmdline', default='debug=0xc serial=3 cpus=1 keepsyms=1')
     ap.add_argument('--ramdisk', help='root image for md0 (boot with rd=md0)')
+    ap.add_argument('--trust-cache', help='original 22H390 boot trust-cache bundle')
     ap.add_argument('--boot-args', choices=('ios16', 'ipados18'), default='ios16',
                     help='kernel boot_args layout (default: ios16)')
     a = ap.parse_args()
     blob, report = build(open(a.kernel, 'rb').read(), open(a.adt, 'rb').read(), a.cmdline,
-                         open(a.ramdisk, 'rb').read() if a.ramdisk else None, boot_args=a.boot_args)
+                         open(a.ramdisk, 'rb').read() if a.ramdisk else None, boot_args=a.boot_args,
+                         trust_cache=open(a.trust_cache, 'rb').read() if a.trust_cache else None)
     open(a.out, 'wb').write(blob)
     print('\n'.join(report))

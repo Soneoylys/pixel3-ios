@@ -227,6 +227,7 @@ jobs:
           fetch = runpy.run_path(str(reference / "scripts/fetch-blueline-factory.py"))
           with ZipFile(fetch["HttpRangeFile"](os.environ["DONOR_URL"])) as archive:
               tree = archive.read(donor["donor_components"](archive)["DeviceTree"])
+              (output / "boot-trust.bin").write_bytes(donor["boot_trust_cache"](archive))
           if hashlib.sha256(tree).hexdigest() != os.environ["DONOR_TREE_SHA256"]:
               raise SystemExit("Donor DeviceTree differs from the 22H390 pin")
           (output / "DeviceTree.j171ap.im4p").write_bytes(tree)
@@ -256,12 +257,14 @@ jobs:
             --boot-args ipados18 --cmdline "$boot_args"
           p2-shim/build.sh "$build/payload.bin" "$build/boot.img"
           PYTHONPATH="$PWD/tools" python3 - "$build" "$boot_args" <<'PY'
+          import struct
           import sys
           import zlib
           from pathlib import Path
 
+          import adt
           import bootimg
-          from mkpayload import HDR_IPADOS18
+          from mkpayload import HDR_IPADOS18, PAGE, SEG, build as pack_payload
 
           build = Path(sys.argv[1])
           stock_bytes = (build / "boot.img").read_bytes()
@@ -280,5 +283,22 @@ jobs:
           assert HDR_IPADOS18.unpack_from(payload)[-1].rstrip(b"\0") == sys.argv[2].encode()
           assert payload in shim
           print("Verified the production arm64 shim, exact Darwin 24 payload and both stock DTBs")
+          # Check placement and exact bytes independently of native provider startup.
+          trust = (build / "boot-trust.bin").read_bytes()
+          candidate, _ = pack_payload((build / "kernel.development.sweet").read_bytes(),
+                                      (build / "blueline.adt").read_bytes(), sys.argv[2],
+                                      boot_args="ipados18", trust_cache=trust)
+          _, _, count, vm, _, dram, _, _, adt_off, adt_size, _ = HDR_IPADOS18.unpack_from(candidate)
+          root, _ = adt.parse(candidate[adt_off:adt_off + adt_size])
+          tc = root.child("chosen").child("memory-map").get("TrustCache")
+          pa, length = struct.unpack("<QQ", tc)
+          va = vm + pa - dram
+          parts = [SEG.unpack_from(candidate, HDR_IPADOS18.size + SEG.size * i) for i in range(count)]
+          segment, = [part for part in parts if part[0] == va]
+          _, reserved, data_off, data_size = segment
+          assert pa >= dram and pa % PAGE == 0
+          assert va + reserved <= min(part[0] for part in parts if part != segment)
+          assert length == data_size == len(trust) and candidate[data_off:data_off + data_size] == trust
+          print("Verified the original 22H390 static and SystemOS caches below the Darwin 24 kernel")
           PY
           shasum -a 256 p2-shim/out/shim.img

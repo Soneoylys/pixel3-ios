@@ -133,7 +133,15 @@ Cache loads return unsupported and lookups return no match. Signed userland
 startup remains a separate validation step. In the original donor files,
 the CodeDirectory hashes for launchd, dyld and SpringBoard match entries in
 the static Apple trust cache. The standalone kernel still needs a provider
-to consume those caches.
+to consume those caches. The kernel workflow stages the generic sparse-index
+and early-initializer interfaces from the pinned XnuPrelink kit and checks
+for both markers in the built binary.
+
+`tools/ipados18-donor.py trust-bundle IPSW OUTPUT` produces the exact
+22H390 static and SystemOS boot-cache bundle. The payload tool accepts it
+with `--boot-args ipados18 --trust-cache OUTPUT`. CI checks that the original
+bytes land below the lowest kernel segment and that the ADT points to
+them. Provider linking and signed userland startup are pending.
 The staging script also carries upstream's load-based CPU governor,
 including per-cluster idle accounting, touch and key boost and the optional
 LMh thermal guard.

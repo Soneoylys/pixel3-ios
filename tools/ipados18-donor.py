@@ -14,6 +14,7 @@ from zipfile import BadZipFile, ZipFile
 
 import adt
 import mkadt
+from mkpayload import IPADOS18_TRUST_CACHE_SHA256
 
 VERSION = '18.7.12'
 BUILD = '22H390'
@@ -58,6 +59,21 @@ def donor_components(archive):
 def inspect_ipsw(path):
     with ZipFile(path) as archive:
         return donor_components(archive)
+
+
+def boot_trust_cache(archive):
+    paths = donor_components(archive)
+    # Match the reference boot format: the static cache, then the SystemOS cache.
+    with tempfile.TemporaryDirectory() as directory:
+        member = Path(directory) / 'cache.im4p'
+        modules = []
+        for key in TRUST_CACHES[:2]:
+            member.write_bytes(archive.read(paths[key]))
+            modules.append(adt.load(member))
+    bundle = struct.pack('<III', 2, 12, 12 + len(modules[0])) + b''.join(modules)
+    if hashlib.sha256(bundle).hexdigest() != IPADOS18_TRUST_CACHE_SHA256:
+        raise ValueError('the donor boot trust-cache bundle differs from the 22H390 pin')
+    return bundle
 
 
 def extract_ipsw(path, output):
@@ -172,6 +188,9 @@ def main():
     extract = commands.add_parser('extract', help='extract the selected donor files into a new directory')
     extract.add_argument('ipsw', type=Path)
     extract.add_argument('output', type=Path)
+    trust = commands.add_parser('trust-bundle', help='pack the two pinned donor boot trust caches')
+    trust.add_argument('ipsw', type=Path)
+    trust.add_argument('output', type=Path)
     prepare = commands.add_parser('prepare-root', help='prepare the three donor disk images')
     prepare.add_argument('ipsw', type=Path)
     prepare.add_argument('output', type=Path)
@@ -201,6 +220,12 @@ def main():
         elif args.command == 'extract':
             for component, name in extract_ipsw(args.ipsw, args.output).items():
                 print(f'{component}: {args.output / name}')
+        elif args.command == 'trust-bundle':
+            with ZipFile(args.ipsw) as archive:
+                bundle = boot_trust_cache(archive)
+            with args.output.open('xb') as output:
+                output.write(bundle)
+            print(args.output)
         elif args.command == 'prepare-root':
             for image in prepare_root_images(args.ipsw, args.output, args.ipsw_tool):
                 print(image)
