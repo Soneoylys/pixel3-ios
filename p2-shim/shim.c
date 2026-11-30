@@ -89,9 +89,18 @@ static void add(struct range *r, int *n, const char *name, uint64_t base, uint64
 	(*n)++;
 }
 
+/* ABL's /chosen/bootargs (Linux cmdline): androidboot.btmacaddr is copied to XNU's boot-args as bluebtaddr= */
+static const char *abl_bootargs;
+static uint32_t abl_bootargs_len;
+
 static void dt_cb(const struct fdt_prop *p, void *ctx)
 {
 	(void)ctx;
+	if (p->depth == 1 && fdt_streq(p->node, "chosen") && fdt_streq(p->name, "bootargs")) {
+		abl_bootargs = (const char *)p->val;
+		abl_bootargs_len = p->len;
+		return;
+	}
 	if (!fdt_streq(p->name, "reg"))
 		return;
 	int memory = p->depth == 1 && fdt_startswith(p->node, "memory");
@@ -120,6 +129,78 @@ static int inside_memory(uint64_t base, uint64_t size)
 		if (base >= dt.mem[i].base && base + size <= dt.mem[i].base + dt.mem[i].size)
 			return 1;
 	return 0;
+}
+
+/* A value in ABL's bootargs, bounded by the FDT property length. */
+static const char *abl_arg(const char *key, uint32_t *length)
+{
+	*length = 0;
+	for (uint32_t i = 0; abl_bootargs && i < abl_bootargs_len && abl_bootargs[i]; i++) {
+		if (i > 0 && abl_bootargs[i - 1] != ' ')
+			continue;
+		uint32_t k = 0;
+		while (key[k] && k < abl_bootargs_len - i && abl_bootargs[i + k] == key[k])
+			k++;
+		if (!key[k]) {
+			uint32_t start = i + k;
+			uint32_t end = start;
+			while (end < abl_bootargs_len && abl_bootargs[end] && abl_bootargs[end] != ' ')
+				end++;
+			*length = end - start;
+			return &abl_bootargs[start];
+		}
+	}
+	return 0;
+}
+
+/*
+ * " bluebtaddr=XX:XX:XX:XX:XX:XX" appended to the command line, when it fits: the WCN3990 starts with its NVM
+ * default address (the same on every unit) and btup sets this one (EDL_WRITE_BD_ADDR). ABL passes no
+ * androidboot.btmacaddr here (mem58), so unless it does, the address is derived from androidboot.serialno as
+ * Linaro's dragonboard set_bdaddr does: FNV-1a of the serial, locally administered unicast. Stable per phone; the
+ * serial itself is not passed on. "none" if neither is there.
+ */
+static void add_btaddr(volatile char *line, int line_size)
+{
+	static const char arg[] = " bluebtaddr=", hexd[] = "0123456789ABCDEF";
+	char out[18];
+	uint32_t length;
+	const char *mac = abl_arg("androidboot.btmacaddr=", &length);
+	if (length != 17)
+		mac = 0;
+	for (int j = 0; mac && j < 17; j++) {	/* hex pairs and colons only */
+		char c = mac[j];
+		int hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+		if (j % 3 == 2 ? c != ':' : !hex)
+			mac = 0;
+	}
+	const char *serial = mac ? 0 : abl_arg("androidboot.serialno=", &length);
+	if (serial && length != 0) {
+		uint64_t h = 0xcbf29ce484222325ull;
+		for (uint32_t j = 0; j < length && j < 64; j++)
+			h = (h ^ (uint8_t)serial[j]) * 0x100000001b3ull;
+		for (int j = 0; j < 6; j++) {
+			uint8_t b = (uint8_t)(h >> (8 * j));
+			if (j == 0)
+				b = (uint8_t)((b & 0xfc) | 0x02);	/* locally administered, unicast */
+			out[3 * j] = hexd[b >> 4];
+			out[3 * j + 1] = hexd[b & 15];
+			out[3 * j + 2] = ':';
+		}
+		out[17] = 0;
+		mac = out;
+	}
+	int n = 0;
+	while (n < line_size && line[n])
+		n++;
+	int need = (int)sizeof(arg) - 1 + (mac ? 17 : 4);
+	if (n + need >= line_size)
+		return;
+	for (int j = 0; arg[j]; j++)
+		line[n++] = arg[j];
+	for (int j = 0; j < (mac ? 17 : 4); j++)
+		line[n++] = mac ? mac[j] : "none"[j];
+	line[n] = 0;
 }
 
 /* ---- failure path ---- */
@@ -290,6 +371,7 @@ void entry_main(uintptr_t dtb, uintptr_t load)
 	ba->deviceTreeLength = (uint32_t)pl->adt_size;
 	for (int i = 0; i < line_size - 1; i++)
 		ba->CommandLine[i] = pl->cmdline[i];
+	add_btaddr(ba->CommandLine, line_size);
 	/* bootFlags and memSizeActual follow the command line at 8-byte alignment. */
 	uint64_t flags_off = (__builtin_offsetof(struct boot_args, CommandLine) + line_size + 7) & ~7UL;
 	volatile uint64_t *flags = (volatile uint64_t *)(ba_pa + flags_off);

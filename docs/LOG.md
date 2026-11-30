@@ -1626,6 +1626,45 @@ calling process instead of mediaserverd. vtenc `inproc`:
 So: H.264 at 640x480 is a usable recording path today (Camera records in mediaserverd, which runs the encoder
 in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p speed.
 
+**Bluetooth address and rampatch writes (mem57-60, 0264).**
+- The WCN3990 came up with its NVM default BD_ADDR, the same on every unit. ABL passes no `androidboot.btmacaddr`
+  (mem58: the shim's new `bluebtaddr=` came out `none`). Android reads the address from persist, which stays
+  untouched.
+- p2-shim now appends `bluebtaddr=` to XNU's boot-args: ABL's `androidboot.btmacaddr` if present, else FNV-1a of
+  `androidboot.serialno`, locally administered unicast (as Linaro's dragonboard set_bdaddr). Stable per phone; the
+  serial is not passed on.
+- btup reads it from `kern.bootargs` after HCI Reset and sends EDL_WRITE_BD_ADDR (0xFC14, as Linux
+  `qca_set_bdaddr`). mem60: Read BD_ADDR returns the derived address; bluetoothd's init follows as before.
+  `btup --addr` checks the boot-arg only. New `tools/bluerun/kargs` prints `kern.bootargs` (no sysctl on iOS).
+- The rampatch download failed now and then (3 of mem56-59's 5 bring-ups): `TX of 249 bytes not done after 100 ms`,
+  then segment 840's ack reported failure. The controller holds CTS past 100 ms during the unacked segments; the
+  timed-out write was cancelled mid-packet. 0264: /dev/bluebt writes wait up to 2 s. mem60: no TX timeout.
+
+**Settings > Wallpaper current previews (mem46-56, 0263).**
+- Astronomy (AegirPoster): without Metal it crash-loops every boot (`-[__NSArrayM insertObject:atIndex:]: object
+  cannot be nil`, nil device); with BlueMetal it starts but passes the 200 MB InactiveSoft limit and its held prewarm
+  assertion stalls PosterBoard's snapshot queue. mem46 left `AegirProxyApp.app` out (`phonetest --rm`): the queue
+  cycles, previews still grey. Durable handling open.
+- `tools/apps/screenprobe` (dylib in PosterBoard): mainScreen is right (375x750 pt, scale 3); the preview builder
+  gets imageScale 1/3. The cached unlocked snapshot (`RuntimeSnapshot-home.atx`, ASTC 4x4 1125x2250) decodes on
+  the Mac (astcenc) to the stock gradient, so the extension side works.
+- `-[PBFHomeScreenPreviewImageBuilder _imageForView:]` renders the view with a CARenderer into a Metal texture on
+  an IOSurface from `+[IOSurface bs_IOSurfaceWithWidth:height:options:]`, which returned nil for 375x750: it checks
+  the size against `IOSurfaceGetPropertyMaximum`, and every maximum was 0 (`tools/bluerun/surfmax`). The library
+  reads them from IOCoreSurfaceRoot selector 13 (+8 bytes per row, +0xc width, +0x10 height); SweetSurface filled
+  only the alignment masks. The nil image then gave the 0x0 BaseBoard surfaces seen in 0259's log.
+- 0263 publishes 16384 x 16384 and 16384 * 16 bytes per row (what create() enforces). mem56 (PosterBoard in
+  bluemetal.procs): `_imageForView` returns 375x750 images; the home preview shows icons and widgets on black.
+  Open: the wallpaper under them (the ASTC snapshot layer) and the lock preview (still grey).
+- `bluels` takes `%20` for spaces, new `bluecp` copies a file to a space-free path (bluesh splits on spaces).
+- duetexpertd: no remigrate needed. Every test boot since mem33 pushes `work/test/launchd-wp.plist` (stock job back,
+  plus the Bluetooth jobs) into the root, and pushes persist; it runs in mem56. New roots get it from iosroot-tweaks.
+
+**backboardd SIGSEGV in frame_end (mem42, mem45).** blueeagl-gl's frame_end+0xf1c (eagl.c), called from glFlush at
+frame 100: a diagnostic left from the icon work read every byte of each 64-px-wide format-0 IOSurface without
+`IOSurfaceLock` at frames 100/300/600; a surface whose pages were not mapped faulted. Removed. mem45 ran past frame
+620 with backboardd at pid 52 throughout.
+
 **Brightness slider with thermalmonitord (mem36-43, 0260-0262, blueeagl).**
 - thermalmonitord (on since 0245) reads IODisplayParameters.BrightnessMilliNits and sets CoreBrightness's
   BrightnessWeakCap, which moves it to its nits path. That path needs the panel range from the backlight service:
@@ -1711,7 +1750,7 @@ BlueTool -> /usr/local/bin/bluetool, com.blueline.btup) and `bluebt=5`.
   packets in ~50 min. bluetoothd 3 %, btup 0.8 % of a core.
 - A launchd-started btup ignored SIGTERM; `--restart` uses SIGKILL. bluesh serves one `run` at a time (a 3000 s
   bridge run blocked oslog and `done`), so `--restart` now detaches and logs to /private/var/tmp/btup.log.
-Not checked yet: Settings > Bluetooth, classic inquiry, pairing, audio, the real BD_ADDR (still the NVM default).
+Not checked yet: Settings > Bluetooth, classic inquiry, pairing, audio, the real BD_ADDR (still the NVM default; set since mem60, see below).
 
 **Bluetooth: firmware loaded (0256 `/dev/bluebt`, tools/bt/btup, mem20).** The kernel now only exposes the raw
 UART (bring-up on first open; ioctls for the power pulses, baud with the SE6 clock source following, flow control,

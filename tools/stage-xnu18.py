@@ -598,7 +598,7 @@ def stage_surface_abi(tree):
     board = REPO / 'xnu' / 'patches'
     surface = 'iokit/Kernel/arm/SweetSurface.cpp'
     # 22H390 retains traps 0/1 for use counts and sends 4 then 5 on release.
-    for number in ('0182', '0252'):
+    for number in ('0182', '0252', '0263'):
         apply(tree, board, number)
 
     # Keep upstream's plane-spacing fix with the row calculation used here.
@@ -667,9 +667,14 @@ def stage_surface_abi(tree):
          "/* 22H390 IOSurface.framework's lock result (copied to IOSurfaceClient + 0x70). */")
     # The client checks the limits version before using this connection.
     edit(tree, surface, 'limits: struct out 0x18, u16 at +0x16', 'limits: struct out 0x28, u16 at +0x22')
+    edit(tree, surface, '+8 / +0xc / +0x10 maximum', '+8 / +0x10 / +0x18 maximum')
     edit(tree, surface, '\t\tuint8_t limits[0x18] = { 0 };', '\t\tuint8_t limits[0x28] = { 0 };')
-    edit(tree, surface, '\t\tlimits[0x16] = 1;',
-         '\t\tput64(limits, 0x08, SWEET_SURFACE_MAX_ALLOC);\n'
+    edit(tree, surface,
+         '\t\tput32(limits, 0x8, SWEET_SURFACE_MAX_DIM * 16);\n'
+         '\t\tput32(limits, 0xc, SWEET_SURFACE_MAX_DIM);\n'
+         '\t\tput32(limits, 0x10, SWEET_SURFACE_MAX_DIM);\n'
+         '\t\tlimits[0x16] = 1;',
+         '\t\tput64(limits, 0x08, SWEET_SURFACE_MAX_DIM * 16);\n'
          '\t\tput64(limits, 0x10, SWEET_SURFACE_MAX_DIM);\n'
          '\t\tput64(limits, 0x18, SWEET_SURFACE_MAX_DIM);\n'
          '\t\tlimits[0x22] = 1;')

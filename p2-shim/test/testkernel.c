@@ -56,9 +56,11 @@ void test_main(struct boot_args *ba)
 	bad[2] = !(ba->deviceTreeLength > 64 && eq(adt + 8, "name", 5) && eq(adt + 8 + 36, "device-tree", 12));
 	bad[3] = !eq(ba->CommandLine, "testkernel ok", 13);
 #if TEST_BOOT_LINE_LENGTH == 1024
-	bad[3] |= !eq(ba->CommandLine + 609, "testkernel18", 13);
+	static const char tail[] = "testkernel18 bluebtaddr=4A:25:9A:A6:C8:02";
+	bad[3] |= !eq(ba->CommandLine + 609, tail, sizeof(tail));
 #else
-	bad[3] |= ba->CommandLine[13] != '\0';
+	static const char tail[] = " bluebtaddr=02:12:34:56:78:9A";
+	bad[3] |= !eq(ba->CommandLine + 13, tail, sizeof(tail));
 #endif
 	bad[4] = !eq((const char *)((uint64_t)marker_ptr + pa_off), "pixel3 testkernel", 18);
 	uint64_t nz = 0;

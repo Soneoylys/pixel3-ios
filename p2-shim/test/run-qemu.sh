@@ -5,16 +5,21 @@
 #
 # Green screen: every check in testkernel.c passed. Red: one white bar per
 # failed check, counted from the left. The default cmdline passes for both
-# layouts. The iPadOS 18 case also checks a marker past the iOS 16 boundary.
+# layouts. The iPadOS 18 case checks serial-derived Bluetooth fallback and
+# a marker past the iOS 16 boundary. The iOS 16 case checks a supplied MAC.
 # Needs Xcode's clang (Mach-O), qemu-system-aarch64 and the shim toolchain.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cmdline=${1:-testkernel ok}
 layout=${2:-ios16}
 case $layout in
-	ios16) line_size=608 ;;
+	ios16)
+		line_size=608
+		abl_args='androidboot.btmacaddr=02:12:34:56:78:9A androidboot.serialno=unused'
+		;;
 	ipados18)
 		line_size=1024
+		abl_args='androidboot.serialno=PIXEL3-QEMU androidboot.btmacaddr=02:12'
 		printf -v padding '%596s' ''
 		cmdline="$cmdline$padding"testkernel18
 		;;
@@ -40,7 +45,7 @@ rm -f out/qemu-fb.raw
 # 2 GiB from 0x40000000 covers the framebuffer and the 256 MiB test window.
 { sleep 6; printf 'pmemsave 0x9d400000 9331200 out/qemu-fb.raw\ninfo registers\nquit\n'; } |
 	qemu-system-aarch64 -machine virt,gic-version=3 -cpu cortex-a55 -m 2G -kernel out/Image \
-		-display none -monitor stdio -serial null | grep -a ' PC=' || true
+		-append "$abl_args" -display none -monitor stdio -serial null | grep -a ' PC=' || true
 python3 - out/qemu-fb.raw out/qemu-fb.png <<'EOF'
 import struct, sys, zlib
 w, h = 1080, 2160

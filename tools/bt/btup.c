@@ -163,6 +163,30 @@ static int cmd(uint16_t op, const uint8_t *p, uint8_t n, int vendor_ok, uint8_t 
 
 /* --probe [AA:BB:CC:DD:EE:FF ...]: classic BR/EDR check without bluetoothd. Remote Name Request to each address
    (a phone with Bluetooth on answers a page even when not discoverable), then a 10 s general inquiry. */
+/*
+ * The address from the boot-args (bluebtaddr=XX:XX:XX:XX:XX:XX, put there by p2-shim from ABL's
+ * androidboot.btmacaddr), most significant byte first as written; 0 if absent or "none".
+ */
+static int bootarg_btaddr(uint8_t a[6])
+{
+	char args[1024] = "";
+	size_t len = sizeof(args) - 1;
+	if (sysctlbyname("kern.bootargs", args, &len, NULL, 0)) {
+		printf("btup: kern.bootargs: %s\n", strerror(errno));
+		return 0;
+	}
+	const char *v = strstr(args, "bluebtaddr=");
+	if (!v || (v != args && v[-1] != ' ')) {
+		printf("btup: no bluebtaddr= in %zu bytes of boot-args\n", len);
+		return 0;
+	}
+	v += 11;
+	unsigned b[6];
+	if (sscanf(v, "%2x:%2x:%2x:%2x:%2x:%2x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) return 0;
+	for (int i = 0; i < 6; i++) a[i] = (uint8_t)b[i];
+	return 1;
+}
+
 static int probe(int n, char **addrs)
 {
 	uint8_t ev[260];
@@ -506,6 +530,12 @@ static int bridge(void)
 
 int main(int argc, char **argv)
 {
+	if (argc > 1 && !strcmp(argv[1], "--addr")) {	/* check the boot-args address only */
+		uint8_t a[6];
+		int ok = bootarg_btaddr(a);
+		printf("btup: boot-args address %s\n", ok ? "found" : "missing");
+		return !ok;
+	}
 	int restart = argc > 1 && !strcmp(argv[1], "--restart");
 	int br = restart || (argc > 1 && !strcmp(argv[1], "--bridge"));
 	int probe_n = -1;
@@ -575,6 +605,13 @@ int main(int argc, char **argv)
 
 	uint8_t ev[260];
 	if (cmd(0x0c03, NULL, 0, 0, ev, 2.0, 1)) return 1;
+	uint8_t addr[6];
+	if (bootarg_btaddr(addr)) {	/* EDL_WRITE_BD_ADDR (qca_set_bdaddr): MSB first, answered by a vendor event */
+		if (cmd(0xfc14, addr, 6, 1, ev, 1.0, 0)) printf("btup: set BD_ADDR failed\n");
+		else printf("btup: BD_ADDR set from boot-args\n");
+	} else {
+		printf("btup: no bluebtaddr= in boot-args, NVM default address\n");
+	}
 	if (!cmd(0x1009, NULL, 0, 0, ev, 1.0, 0) && ev[1] >= 10)
 		printf("btup: BD_ADDR %02x:%02x:%02x:%02x:%02x:%02x (status %u)\n", ev[11], ev[10], ev[9], ev[8], ev[7], ev[6], ev[5]);
 	if (!cmd(0x1001, NULL, 0, 0, ev, 1.0, 0) && ev[1] >= 12)
