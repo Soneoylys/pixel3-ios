@@ -24,7 +24,7 @@ jobs:
   assemble:
     name: Assemble the 22H390 HFS+ root
     needs: graphics
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -41,13 +41,13 @@ jobs:
           IPSW_URL: https://updates.cdn-apple.com/2026WinterFCS/97c69315-c496-45a3-9112-dca545d5188f/iPad_10.2_18.7.12_22H390_Restore.ipsw
           IPSW_SHA256: 84e7149b6a6ee0762df4629697d2345fe94b12c6e59490ceaf88673544f35f51
           TOOL_VERSION: '3.1.754'
-          TOOL_SHA256: 19c6c7825365659dffc2848cb64f9078b1f89217367a2a9bdaa2251b98c9a1cd
+          TOOL_SHA256: 6c993d5824c06e3cceda9f69534326849785560b3d5990d7b980f135ac216b78
         run: |
           work="$RUNNER_TEMP/donor-root-22H390"
           mkdir "$work"
           cd "$work"
           df -h .
-          archive="ipsw_${TOOL_VERSION}_macOS_arm64.tar.gz"
+          archive="ipsw_${TOOL_VERSION}_macOS_x86_64.tar.gz"
           curl --fail --location --retry 3 --output "$archive" \
             "https://github.com/blacktop/ipsw/releases/download/v${TOOL_VERSION}/$archive"
           printf '%s  %s\n' "$TOOL_SHA256" "$archive" | shasum -a 256 --check
