@@ -67,6 +67,9 @@ kernel packed with the J171AP device tree and Pixel GPU, WLAN, ADSP and
 CS40L20 firmware.
 [Kernel, shim and speaker HAL build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46330897456)
 
+CI also builds the production Pixel 3 shim with the iPadOS 18 handoff
+fixture. [Production shim build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46332255577/job/141564532997)
+
 Select the Darwin 24 `boot_args` layout when packing the kernel:
 
 ```sh
@@ -156,6 +159,7 @@ the same Mesa and BlueMetal sources against the Blueline GPU ABI. The
 pinned upstream AdrenoMetal frontend already implements the
 `setResponsibleTaskIDs:count:` selector sent by QuartzCore on 22H390.
 The display runtime still needs validation.
+[Mesa, Turnip and BlueMetal build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46328785042)
 
 The plugin uses the existing installation paths
 `/System/Library/Extensions/BlueMetal.bundle`, `/usr/lib/bluemetal.dylib`
