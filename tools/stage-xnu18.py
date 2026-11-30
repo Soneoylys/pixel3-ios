@@ -672,6 +672,19 @@ def stage_speaker(tree):
     edit(tree, audio, '#include <vm/vm_kern.h>\n', '#include <vm/vm_kern_xnu.h>\n')
 
 
+def stage_haptics(tree):
+    board = REPO / 'xnu' / 'patches'
+    driver = 'bsd/dev/blueline_haptic.c'
+    apply(tree, board, '0150', only=driver)
+    edit(tree, 'bsd/conf/files', 'bsd/dev/blueline_audio.c',
+         driver + '\t\tstandard\nbsd/dev/blueline_audio.c')
+    # The shared I2C bus support is already staged with the speaker driver.
+    startup = '\tblueline_touch_init();\n'
+    edit(tree, 'bsd/dev/sweet_ufs.c', startup,
+         startup + '\t{\n\t\textern void blueline_haptic_start(void);\n'
+         '\t\tblueline_haptic_start();\n\t}\n')
+
+
 def stage(tree, sweet, hfs=None, target_header=None):
     require_pin(tree, XNU)
     require_pin(sweet, SWEET)
@@ -770,6 +783,7 @@ def stage(tree, sweet, hfs=None, target_header=None):
     stage_wifi(tree)
     stage_cpu_scaling(tree)
     stage_speaker(tree)
+    stage_haptics(tree)
     git(tree, 'diff', '--check', check=True)
 
 

@@ -121,6 +121,8 @@ and the relocated DSP audio buffer. To prepare this path for device validation,
 pass the Pixel vendor firmware directory with `--adsp-fw DIR` to the donor ADT
 tool, install the CI-built `RedwoodAudio.driver` into
 `/System/Library/Audio/Plug-Ins/HAL` on the root image, and use `bluesnd=4`.
+The upstream CS40L20 driver exposes `/dev/bluehaptic` with
+`bluehaptic=2` and the Pixel vendor firmware passed as `--haptic-fw DIR`.
 
 The Adreno staging path carries the iOS 16 GMU, RPMh, SMMU, GPU memory
 and submission code through the DPU display path. It includes SwapWait
