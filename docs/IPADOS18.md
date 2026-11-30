@@ -35,7 +35,10 @@ python3 tools/ipados18-donor.py adt work/DeviceTree.j171ap.im4p work/blueline-j1
 The ADT uses the Pixel 3 GIC, CPU, framebuffer and UFS descriptions from
 `tools/mkadt.py` with iPad product and display metadata. It defaults to one
 core for bring-up. The canvas uses the Pixel's existing 1125×2250 pipeline.
-The phone-layout feature flags still need validation in SpringBoard.
+The 22H390 SpringBoard Home Screen layout uses the display bounds and scale,
+artwork subtype, home-button type and MobileGestalt's `DeviceClassNumber`.
+The donor keeps the iPad device class while the roadmap's phone-layout
+feature flag remains unverified.
 
 The macOS root-image tool can assemble locally prepared OS, SystemOS and
 AppOS disk images into the Blueline HFS+ layout. This mode keeps the donor's
@@ -58,10 +61,10 @@ remains on the runner during verification.
 
 ## Build and pack the kernel
 
-GitHub Actions built and uploaded `blueline-darwin24-development` with
-Metal plugin discovery from `f7bf229`. Both shim layouts passed. The
-downloaded kernel also packed successfully with the J171AP donor device tree.
-[Kernel and shim build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46316050342)
+GitHub Actions built and uploaded `blueline-darwin24-development` from
+`dfa34c8` with Metal plugin discovery and the upstream CPU governor.
+Both shim layouts passed.
+[Kernel and shim build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46318580658)
 
 Select the Darwin 24 `boot_args` layout when packing the kernel:
 
@@ -90,6 +93,9 @@ PSCI startup, framebuffer console, UFS root transport and built-in HFS
 registration. The source is the pinned `ios-sweet` stack and this project's
 0100, 0101, 0106 and 0112 patches, adapted to the public Darwin 24 assembly and
 pmap. SDM845 retains the iOS 16 OSM clock requests and coherent idle path.
+The staging script also carries upstream's load-based CPU governor,
+including per-cluster idle accounting, touch and key boost and the optional
+LMh thermal guard.
 
 The staging script also carries the iOS 16 IOSurface and framebuffer
 services, throttled CPU presentation, and the fitted panel path from patches
@@ -132,9 +138,9 @@ context. Its Metal framework still uses the plugin discovery properties
 that the upstream BlueMetal path publishes. The iOS 16 EAGL window-server
 hooks apply to that release's QuartzCore. The iPadOS 18 graphics workflow builds
 the same Mesa and BlueMetal sources against the Blueline GPU ABI. The
-AdrenoMetal frontend carries the responsible-task-ID selector from the 18.7.11
-reference because the 22H390 QuartzCore still sends it. The display runtime
-still needs validation.
+pinned upstream AdrenoMetal frontend already implements the
+`setResponsibleTaskIDs:count:` selector sent by QuartzCore on 22H390.
+The display runtime still needs validation.
 
 The plugin uses the existing installation paths
 `/System/Library/Extensions/BlueMetal.bundle`, `/usr/lib/bluemetal.dylib`
