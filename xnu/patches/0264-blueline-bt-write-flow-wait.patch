@@ -1,0 +1,26 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] blueline: bt write waits up to 2 s for flow control
+
+/dev/bluebt writes gave up after 100 ms plus the bytes' time on the wire,
+then cancelled the GENI command, dropping the rest of the packet. During
+btup's unacked rampatch download the WCN3990 holds CTS past that now and
+then: "TX of 249 bytes not done after 100 ms", the stream lost sync and
+the final segment's ack failed (3 of the last 5 boots, mem57-59). Linux
+serdev waits on flow control without such a limit. Wait 2 s.
+---
+--- a/bsd/dev/blueline_bt.c
++++ b/bsd/dev/blueline_bt.c
+@@ -696,8 +696,11 @@
+ 		uint32_t n = (uint32_t)MIN(uio_resid(uio), (user_ssize_t)sizeof(buf));
+ 		err = uiomove((char *)buf, (int)n, uio);
+ 		if (!err) {
+-			/* n bytes of 10 bits plus 100 ms */
+-			err = uart_tx(buf, n, 100u + (uint32_t)((uint64_t)n * 10000u / cur_baud));
++			/*
++			 * n bytes of 10 bits plus 2 s: the WCN3990 holds CTS for over 100 ms at times during
++			 * the unacked rampatch download, and a cancelled write loses the rest of the packet.
++			 */
++			err = uart_tx(buf, n, 2000u + (uint32_t)((uint64_t)n * 10000u / cur_baud));
+ 			if (err) {
+ 				err = EIO;
+ 			}

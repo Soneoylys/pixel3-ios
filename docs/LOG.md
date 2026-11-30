@@ -1626,6 +1626,20 @@ calling process instead of mediaserverd. vtenc `inproc`:
 So: H.264 at 640x480 is a usable recording path today (Camera records in mediaserverd, which runs the encoder
 in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p speed.
 
+**Bluetooth address and rampatch writes (mem57-60, 0264).**
+- The WCN3990 came up with its NVM default BD_ADDR, the same on every unit. ABL passes no `androidboot.btmacaddr`
+  (mem58: the shim's new `bluebtaddr=` came out `none`). Android reads the address from persist, which stays
+  untouched.
+- p2-shim now appends `bluebtaddr=` to XNU's boot-args: ABL's `androidboot.btmacaddr` if present, else FNV-1a of
+  `androidboot.serialno`, locally administered unicast (as Linaro's dragonboard set_bdaddr). Stable per phone; the
+  serial is not passed on.
+- btup reads it from `kern.bootargs` after HCI Reset and sends EDL_WRITE_BD_ADDR (0xFC14, as Linux
+  `qca_set_bdaddr`). mem60: Read BD_ADDR returns the derived address; bluetoothd's init follows as before.
+  `btup --addr` checks the boot-arg only. New `tools/bluerun/kargs` prints `kern.bootargs` (no sysctl on iOS).
+- The rampatch download failed now and then (3 of mem56-59's 5 bring-ups): `TX of 249 bytes not done after 100 ms`,
+  then segment 840's ack reported failure. The controller holds CTS past 100 ms during the unacked segments; the
+  timed-out write was cancelled mid-packet. 0264: /dev/bluebt writes wait up to 2 s. mem60: no TX timeout.
+
 **Settings > Wallpaper current previews (mem46-56, 0263).**
 - Astronomy (AegirPoster): without Metal it crash-loops every boot (`-[__NSArrayM insertObject:atIndex:]: object
   cannot be nil`, nil device); with BlueMetal it starts but passes the 200 MB InactiveSoft limit and its held prewarm
@@ -1736,7 +1750,7 @@ BlueTool -> /usr/local/bin/bluetool, com.blueline.btup) and `bluebt=5`.
   packets in ~50 min. bluetoothd 3 %, btup 0.8 % of a core.
 - A launchd-started btup ignored SIGTERM; `--restart` uses SIGKILL. bluesh serves one `run` at a time (a 3000 s
   bridge run blocked oslog and `done`), so `--restart` now detaches and logs to /private/var/tmp/btup.log.
-Not checked yet: Settings > Bluetooth, classic inquiry, pairing, audio, the real BD_ADDR (still the NVM default).
+Not checked yet: Settings > Bluetooth, classic inquiry, pairing, audio, the real BD_ADDR (still the NVM default; set since mem60, see below).
 
 **Bluetooth: firmware loaded (0256 `/dev/bluebt`, tools/bt/btup, mem20).** The kernel now only exposes the raw
 UART (bring-up on first open; ioctls for the power pulses, baud with the SE6 clock source following, flow control,
