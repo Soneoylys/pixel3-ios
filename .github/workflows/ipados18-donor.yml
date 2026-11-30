@@ -64,13 +64,19 @@ jobs:
             "$work/inputs/AppOS.dmg" "$work/root.img"
           root="$work/mount"
           mkdir "$root"
-          device=$(hdiutil attach -readonly -nobrowse -imagekey diskimage-class=CRawDiskImage \
+          device=$(hdiutil attach -readonly -nobrowse -owners on -imagekey diskimage-class=CRawDiskImage \
             -mountpoint "$root" "$work/root.img" | awk 'NR==1 { print $1 }')
           trap 'hdiutil detach "$device"' EXIT
           dsc=System/Library/Caches/com.apple.dyld
           test "$(plutil -extract ProductBuildVersion raw "$root/System/Library/CoreServices/SystemVersion.plist")" = 22H390
           test -x "$root/sbin/launchd"
           test -x "$root/System/Library/CoreServices/SpringBoard.app/SpringBoard"
+          test "$(readlink "$root/var")" = private/var
+          test "$(readlink "$root/tmp")" = private/var/tmp
+          for directory in mobile mobile/Library mobile/Library/Preferences; do
+            test "$(stat -f '%u:%g' "$root/private/var/$directory")" = 501:501
+          done
+          test "$(stat -f '%u:%g' "$root/private/var/db")" = 0:0
           for cache in "$root/private/preboot/Cryptexes/OS/$dsc"/dyld_shared_cache_arm64*; do
             test "$cache" -ef "$root/$dsc/${cache##*/}"
           done

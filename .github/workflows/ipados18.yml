@@ -266,6 +266,7 @@ jobs:
           # Driver settings from upstream's blueui/bluetest sets for the assembled root.
           boot_args='debug=0xc serial=3 cpus=1 keepsyms=1 rd=ufsroot0 ignition_level=1'
           boot_args+=' bluegpu=8 bluegpu_mhz=710 bluegpu_dcvs=1 bluedpu_flip=1 sweetfb_noconsole=1 sweetfb_hz=60 bluesnd=4'
+          userland_args="$boot_args ufsrw=1 rootrw=1"
           python3 tools/ipados18-donor.py adt "$build/DeviceTree.j171ap.im4p" "$build/blueline.adt" \
             --gpu-fw work/fw/a630_gmu.bin --gpu-sqe "$fw/a630_sqe.fw" --gpu-zap "$fw/a630_zap.mdt" \
             --wlan-fw "$fw" --adsp-fw "$fw" --haptic-fw "$fw"
@@ -273,7 +274,7 @@ jobs:
             --boot-args ipados18 --cmdline "$boot_args"
           p2-shim/build.sh "$build/payload.bin" "$build/boot.img"
           cp p2-shim/out/shim.img "$build/baseline-boot.img"
-          PYTHONPATH="$PWD/tools" python3 - "$build" "$boot_args" <<'PY'
+          PYTHONPATH="$PWD/tools" python3 - "$build" "$boot_args" "$userland_args" <<'PY'
           import runpy
           import struct
           import subprocess
@@ -289,10 +290,11 @@ jobs:
           )
 
           build = Path(sys.argv[1])
+          baseline_args, userland_args = sys.argv[2:]
           stock_bytes = (build / "boot.img").read_bytes()
           stock = bootimg.parse(stock_bytes)
 
-          def check_boot_image(path, payload):
+          def check_boot_image(path, payload, boot_args):
               image_bytes = path.read_bytes()
               assert len(image_bytes) <= len(stock_bytes)
               image = bootimg.parse(image_bytes)
@@ -308,11 +310,11 @@ jobs:
                   f"{path}: expanded shim is {len(shim)} bytes, ABL image window is {abl_image_room} bytes"
               )
               assert stream.unused_data == stock["dtb"]
-              assert HDR_IPADOS18.unpack_from(payload)[-1].rstrip(b"\0") == sys.argv[2].encode()
+              assert HDR_IPADOS18.unpack_from(payload)[-1].rstrip(b"\0") == boot_args.encode()
               assert payload in shim
 
           payload = (build / "payload.bin").read_bytes()
-          check_boot_image(build / "baseline-boot.img", payload)
+          check_boot_image(build / "baseline-boot.img", payload, baseline_args)
           print("Verified the production arm64 shim, exact Darwin 24 payload and both stock DTBs")
           trust = (build / "boot-trust.bin").read_bytes()
 
@@ -331,7 +333,7 @@ jobs:
               return count
 
           candidate, _ = pack_payload((build / "kernel.development.sweet").read_bytes(),
-                                      (build / "blueline.adt").read_bytes(), sys.argv[2],
+                                      (build / "blueline.adt").read_bytes(), baseline_args,
                                       boot_args="ipados18", trust_cache=trust)
           count = check_trust_payload(candidate)
           print("Verified the original 22H390 static and SystemOS caches below the Darwin 24 kernel")
@@ -342,8 +344,11 @@ jobs:
           )
           linked_kernel = (build / "kernel.prelinked").read_bytes()
           linked, _ = pack_payload(linked_kernel,
-                                   (build / "blueline.adt").read_bytes(), sys.argv[2],
+                                   (build / "blueline.adt").read_bytes(), userland_args,
                                    boot_args="ipados18", trust_cache=trust)
+          write_flags = {"ufsrw=1", "rootrw=1"}
+          assert not write_flags.intersection(baseline_args.split())
+          assert write_flags.issubset(userland_args.split())
           assert check_trust_payload(linked) > count
           linked_macho = MachO(bytearray(linked_kernel))
           resolve_fixups(linked_macho)
@@ -362,7 +367,7 @@ jobs:
           linked_payload = build / "prelinked-payload.bin"
           linked_payload.write_bytes(linked)
           subprocess.run(["p2-shim/build.sh", str(linked_payload), str(build / "boot.img")], check=True)
-          check_boot_image(Path("p2-shim/out/shim.img"), linked)
-          print("Verified the production boot image with the original donor providers and trust caches")
+          check_boot_image(Path("p2-shim/out/shim.img"), linked, userland_args)
+          print("Verified the stock boot image with donor providers, trust caches and writable startup arguments")
           PY
           shasum -a 256 "$build/baseline-boot.img" p2-shim/out/shim.img
