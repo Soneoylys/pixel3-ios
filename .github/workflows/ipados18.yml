@@ -85,7 +85,8 @@ jobs:
 
   darwin24:
     name: Build the Darwin 24 Blueline kernel
-    runs-on: macos-15
+    # The SDK tools cross-compile ARM64. Use the standard Intel runner pool.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     env:
       MACOS_VERSION: '15.6'
@@ -170,7 +171,7 @@ jobs:
   stock-boot:
     name: Pack the iPadOS 18 payload with the stock Pixel 3 DTBs
     needs: darwin24
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 25
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
