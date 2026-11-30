@@ -14,12 +14,14 @@ from zipfile import BadZipFile, ZipFile
 
 import adt
 import mkadt
-from mkpayload import IPADOS18_TRUST_CACHE_SHA256
+from mkpayload import IPADOS18_TRUST_CACHE_SHA256, PAGE, MachO
 
 VERSION = '18.7.12'
 BUILD = '22H390'
 MODEL = 'iPad7,11'
 BOARD = 'J171AP'
+PRELINK_REVISION = 'f876e3ee62e18fc06653dd75ed7dafcfb3950ac0'
+KERNELCACHE_SHA256 = '6cbf58bc00841c3e76af9c6731a6435a788088b9497c0cd8d675b37fceb0e028'
 ROOT_IMAGES = {
     'OS': 'OS.dmg',
     'Cryptex1,SystemOS': 'SystemOS.dmg',
@@ -74,6 +76,48 @@ def boot_trust_cache(archive):
     if hashlib.sha256(bundle).hexdigest() != IPADOS18_TRUST_CACHE_SHA256:
         raise ValueError('the donor boot trust-cache bundle differs from the 22H390 pin')
     return bundle
+
+
+def unpack_kernelcache(archive):
+    kernel = donor_components(archive)['KernelCache']
+    with tempfile.TemporaryDirectory() as directory:
+        scratch = Path(directory)
+        container = scratch / 'kernel.im4p'
+        decoded = scratch / 'kernel.fat'
+        arm64 = scratch / 'kernel.arm64'
+        container.write_bytes(archive.read(kernel))
+        decoded.write_bytes(adt.load(container))
+        subprocess.run(['lipo', '-thin', 'arm64', str(decoded), '-output', str(arm64)], check=True)
+        data = arm64.read_bytes()
+    if hashlib.sha256(data).hexdigest() != KERNELCACHE_SHA256:
+        raise ValueError('the decoded ARM64 kernelcache differs from the 22H390 pin')
+    return data
+
+
+def emit_prelinked_kernel(donor, native, prelink, output):
+    revision = subprocess.check_output(['git', '-C', str(prelink), 'rev-parse', 'HEAD'], text=True).strip()
+    if revision != PRELINK_REVISION:
+        raise ValueError(f'expected XnuPrelink revision {PRELINK_REVISION}')
+    if subprocess.check_output(['git', '-C', str(prelink), 'status', '--porcelain']):
+        raise ValueError('expected a clean XnuPrelink checkout')
+    if hashlib.sha256(donor).hexdigest() != KERNELCACHE_SHA256:
+        raise ValueError('the prelink input differs from the 22H390 donor kernelcache')
+    native_end = max(va + size for _, va, size, _, _ in MachO(native.read_bytes()).segments if size)
+    coalesced = {'__PRELINK_TEXT', '__PLK_TEXT_EXEC', '__PLK_DATA_CONST', '__PRELINK_DATA'}
+    original_start = min(va for name, va, size, _, _ in MachO(donor).segments if name in coalesced and size)
+    # Leave room after the native segments for the emitter's generated prelink index.
+    placement = (native_end + 8 * 1024 * 1024 + PAGE - 1) & ~(PAGE - 1)
+    amfi = 'com.apple.driver.AppleMobileFileIntegrity'
+    with tempfile.TemporaryDirectory() as directory:
+        original = Path(directory) / 'donor.arm64'
+        original.write_bytes(donor)
+        subprocess.run([
+            sys.executable, '-B', str(prelink / 'emit_prelink.py'), '--kernel', str(native),
+            '--prelinked', str(original), '--root', 'com.apple.security.AppleImage4',
+            '--root', amfi, f'--slide={placement - original_start:#x}',
+            '--early-security-init', f'{amfi}=0xfffffff005a79dc8',
+            '--output', str(output),
+        ], check=True)
 
 
 def extract_ipsw(path, output):
@@ -191,6 +235,14 @@ def main():
     trust = commands.add_parser('trust-bundle', help='pack the two pinned donor boot trust caches')
     trust.add_argument('ipsw', type=Path)
     trust.add_argument('output', type=Path)
+    kernel = commands.add_parser('kernelcache', help='extract the pinned donor ARM64 kernelcache on macOS')
+    kernel.add_argument('ipsw', type=Path)
+    kernel.add_argument('output', type=Path)
+    prelink = commands.add_parser('prelink', help='link the pinned donor providers into a CTF-free native kernel')
+    prelink.add_argument('ipsw', type=Path)
+    prelink.add_argument('native', type=Path)
+    prelink.add_argument('kit', type=Path)
+    prelink.add_argument('output', type=Path)
     prepare = commands.add_parser('prepare-root', help='prepare the three donor disk images')
     prepare.add_argument('ipsw', type=Path)
     prepare.add_argument('output', type=Path)
@@ -226,6 +278,15 @@ def main():
             with args.output.open('xb') as output:
                 output.write(bundle)
             print(args.output)
+        elif args.command == 'kernelcache':
+            with ZipFile(args.ipsw) as archive:
+                kernel = unpack_kernelcache(archive)
+            with args.output.open('xb') as output:
+                output.write(kernel)
+            print(args.output)
+        elif args.command == 'prelink':
+            with ZipFile(args.ipsw) as archive:
+                emit_prelinked_kernel(unpack_kernelcache(archive), args.native, args.kit, args.output)
         elif args.command == 'prepare-root':
             for image in prepare_root_images(args.ipsw, args.output, args.ipsw_tool):
                 print(image)

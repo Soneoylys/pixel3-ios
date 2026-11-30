@@ -141,7 +141,15 @@ for both markers in the built binary.
 22H390 static and SystemOS boot-cache bundle. The payload tool accepts it
 with `--boot-args ipados18 --trust-cache OUTPUT`. CI checks that the original
 bytes land below the lowest kernel segment and that the ADT points to
-them. Provider linking and signed userland startup are pending.
+them.
+
+On macOS, `tools/ipados18-donor.py kernelcache IPSW OUTPUT` extracts the
+hash-pinned 22H390 ARM64 kernel cache. The `prelink` command uses that
+donor with the CTF-free native kernel and pinned XnuPrelink checkout.
+The candidate selects AppleImage4, AMFI and their declared dependencies
+with the donor's original executable bytes. CI packs the candidate with
+the boot trust caches for host verification. Signed userland startup
+still needs device validation.
 The staging script also carries upstream's load-based CPU governor,
 including per-cluster idle accounting, touch and key boost and the optional
 LMh thermal guard.
