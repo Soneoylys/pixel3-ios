@@ -119,6 +119,10 @@ PSCI startup, framebuffer console, UFS root transport and built-in HFS
 registration. The source is the pinned `ios-sweet` stack and this project's
 0100, 0101, 0106 and 0112 patches, adapted to the public Darwin 24 assembly and
 pmap. SDM845 retains the iOS 16 OSM clock requests and coherent idle path.
+The `ios-sweet` 0015 patch lets startup describe the trust-cache service as
+unavailable when the standalone kernel has no AppleImage4 or AMFI provider.
+Cache loads return unsupported and lookups return no match. Signed userland
+startup remains a separate validation step.
 The staging script also carries upstream's load-based CPU governor,
 including per-cluster idle accounting, touch and key boost and the optional
 LMh thermal guard.

@@ -156,6 +156,25 @@ def use_public_arm64_sources(tree, source):
             edit(tree, path, f'\n{name}\n', '\n')
 
 
+def stage_trust_cache(tree, source):
+    path = 'bsd/kern/kern_trustcache.c'
+    hunks = apply(tree, source, '0015', {path: (0, 1, 2, 3, 4, 5)})[path]
+    init_guard, *api_guards = (additions(hunk).replace('defined(SWEET)', 'defined(ARM64_BOARD_CONFIG_SWEET)')
+                              for hunk in hunks)
+    # Darwin 24 splits initialization by monitor. SWEET uses the native runtime.
+    init_anchor = '#ifdef XNU_PLATFORM_BridgeOS\n\tallow_legacy_caches = true;\n#endif\n\n'
+    edit(tree, path, init_anchor, init_anchor + init_guard)
+    anchors = (
+        '#if CONFIG_SPTM\n\tret = txm_check_trust_cache_runtime_for_uuid(check_uuid);',
+        '\t/*\n\t * If we don\'t have an external manifest provided,',
+        '#if CONFIG_SPTM\n\tret = txm_load_legacy_trust_cache(module_data, module_size);',
+        '#if CONFIG_SPTM\n\tret = txm_query_trust_cache(query_type, cdhash, query_token);',
+        '\t/* Ensure static trust caches have been initialized */\n',
+    )
+    for anchor, guard in zip(anchors, api_guards, strict=True):
+        edit(tree, path, anchor, guard + anchor)
+
+
 def stage_console(tree, source):
     serial = 'pexpert/arm/pe_serial.c'
     protos = 'pexpert/pexpert/arm/protos.h'
@@ -789,6 +808,7 @@ def stage(tree, sweet, hfs=None, target_header=None):
     edit(tree, routines, 'Opt in to SMP. Never expose the A76s to this A55-only configuration.',
          'Opt in to SMP. The Blueline limit is all eight cores.')
     use_public_arm64_sources(tree, source)
+    stage_trust_cache(tree, source)
     stage_console(tree, source)
     stage_storage(tree, source)
     if hfs:
