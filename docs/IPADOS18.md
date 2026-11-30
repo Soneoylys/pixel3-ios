@@ -63,9 +63,10 @@ list. The full donor workflow builds these inputs at its own revision.
 
 GitHub Actions assembled the 16 GiB HFS+ root from the full 22H390 restore
 inputs. The workflow ran `fsck_hfs` and reopened the image to check the build
-number, launchd, SpringBoard and the ARM64 dyld cache links. The raw image
-remains on the runner during verification.
-[Full donor image build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46329190509)
+number, launchd, SpringBoard, ARM64 dyld cache links, five ARM64 driver
+binaries and the BlueMetal opt-in for `backboardd`. The raw image remains on
+the runner during verification.
+[Full donor image build with drivers](https://github.com/Soneoylys/pixel3-ios/actions/runs/46333723311/job/141580355020)
 
 ## Build and pack the kernel
 
@@ -81,7 +82,7 @@ The stock-image job uses the real Darwin 24 kernel, J171AP tree, Pixel
 vendor firmware and both DTBs from Google's Pixel 3 factory image. It
 reopens the Android boot image and checks the embedded payload and stock
 load parameters.
-[Stock-based boot image build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46332707803/job/141568706033)
+[Stock-based boot image build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46334960860/job/141575542076)
 
 Select the Darwin 24 `boot_args` layout when packing the kernel:
 
@@ -125,7 +126,7 @@ Upstream patch 0210 adds optional PSCI CPU suspend and the broadcast timer
 that wakes a core for its next deadline. `bluecpu_idle=1` selects core
 suspend and `bluecpu_idle=2` also permits platform-coordinated cluster
 suspend. The stock boot profile leaves both modes off pending device
-validation.
+validation. [Kernel build with CPU suspend](https://github.com/Soneoylys/pixel3-ios/actions/runs/46334960860/job/141573054810)
 
 The staging script also carries the iOS 16 IOSurface and framebuffer
 services, throttled CPU presentation, and the fitted panel path from patches
@@ -193,8 +194,17 @@ and `/usr/lib/bluevk.dylib`. The upstream per-process opt-in controls which
 processes get the Adreno-backed Metal device.
 
 Merge `andyleenz/pixel3-ios:develop` into the iPadOS 18 branch as the iOS 16
-port advances. Reuse board changes from those merges in the Darwin 24 stack
-and verify both shim layouts after edits to the shared loader.
+port advances. With `upstream` pointing to `andyleenz/pixel3-ios`, preview
+the merge from the iPadOS 18 branch before updating it:
+
+```sh
+git fetch upstream develop
+git merge-tree --write-tree HEAD upstream/develop
+```
+
+Update `tools/stage-xnu18.py` for board changes that need Darwin 24 staging.
+Keep the board fixes in the upstream patches. Verify both shim layouts after
+changes to the shared loader.
 
 The owner's separate UniXNU Blueline port uses the same Darwin branch with
 iPadOS 18.7.11. Its run logs can cross-check Pixel hardware and iPadOS ABI
