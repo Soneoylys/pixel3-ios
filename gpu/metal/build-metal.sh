@@ -30,7 +30,9 @@ U=$REPO/work/ref/UniXNU
 A=$U/drivers/AdrenoMetal
 OUT=$REPO/gpu/metal/out
 PY=$(command -v python3.11 || command -v python3.14 || command -v python3)
-export PATH="$(brew --prefix rustup)/bin:$PATH"
+if ! command -v rustup >/dev/null; then
+	export PATH="$(brew --prefix rustup)/bin:$PATH"
+fi
 [ -f "$A/NativeBridgeMetalFrontend.mm" ] || { echo "no AdrenoMetal at $A"; exit 1; }
 
 BRIDGE=$U/build/adreno-metal-bridge/ios/libadreno_metal_bridge.a
