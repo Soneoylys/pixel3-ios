@@ -37,6 +37,7 @@ The ADT uses the Pixel 3 GIC, CPU, framebuffer and UFS descriptions from
 core for bring-up. The canvas uses the Pixel's existing 1125×2250 pipeline.
 The 22H390 SpringBoard Home Screen layout uses the display bounds and scale,
 artwork subtype, home-button type and MobileGestalt's `DeviceClassNumber`.
+MobileGestalt derives that class from the `hw.product` prefix.
 The donor keeps the iPad device class while the roadmap's phone-layout
 feature flag remains unverified.
 
@@ -52,6 +53,13 @@ python3 tools/ipados18-donor.py prepare-root path/to/iPad_10.2_18.7.12_22H390_Re
 sudo tools/mkiosroot.sh --ipados18 work/root-inputs/OS.dmg work/root-inputs/SystemOS.dmg \
     work/root-inputs/AppOS.dmg work/ipados18-root.img
 ```
+
+For a root image with graphics and speaker support, pass
+`--drivers GRAPHICS_DIR REDWOOD_BUNDLE` immediately after `--ipados18`.
+Use the extracted `blueline-ipados18-graphics` artifact directory and the
+`RedwoodAudio.driver` bundle from the speaker HAL build. This installs
+the libraries and plugins and adds `backboardd` to the BlueMetal process
+list. The full donor workflow builds these inputs at its own revision.
 
 GitHub Actions assembled the 16 GiB HFS+ root from the full 22H390 restore
 inputs. The workflow ran `fsck_hfs` and reopened the image to check the build

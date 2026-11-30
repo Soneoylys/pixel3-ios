@@ -1,13 +1,8 @@
 name: iPadOS 18 graphics userland
 
 on:
-  push:
-    branches: [codex/ipados18]
-    paths:
-      - .github/workflows/ipados18-graphics.yml
-      - gpu/mesa-ios/**
-      - gpu/metal/**
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

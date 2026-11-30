@@ -3,7 +3,8 @@
 # HFS+ volume with the donor OS image and both cryptexes, as a raw disk
 # image for the userdata partition (kernel boot-arg rd=ufsroot0).
 #
-#   sudo tools/mkiosroot.sh [--ipados18] OS.dmg SYSTEMOS.dmg APPOS.dmg OUT.img [SIZE]
+#   sudo tools/mkiosroot.sh [--ipados18 [--drivers GRAPHICS_DIR REDWOOD_BUNDLE]] \
+#       OS.dmg SYSTEMOS.dmg APPOS.dmg OUT.img [SIZE]
 #
 # SIZE defaults to 16g. The three images come from the IPSW (BuildManifest:
 # OS, Cryptex1,SystemOS, Cryptex1,AppOS); macOS mounts them natively. Runs as
@@ -28,9 +29,16 @@
 set -euo pipefail
 
 layout=ios16
+graphics=
+speaker=
 if [[ ${1:-} == --ipados18 ]]; then
 	layout=ipados18
 	shift
+	if [[ ${1:-} == --drivers ]]; then
+		graphics=${2:?missing extracted graphics artifact directory}
+		speaker=${3:?missing RedwoodAudio.driver bundle directory}
+		shift 3
+	fi
 fi
 [[ $# -ge 4 ]] || { sed -n '2,11p' "$0"; exit 2; }
 os=$1 sysos=$2 appos=$3 out=$4 size=${5:-16g}
@@ -137,6 +145,8 @@ EOF
 	if [[ -x $here/iosroot-tweaks.py ]]; then
 		python3 "$here/iosroot-tweaks.py" "$root"
 	fi
+elif [[ -n $graphics ]]; then
+	python3 "$here/ipados18-root-drivers.py" "$root" "$graphics" "$speaker"
 fi
 
 df -h "$root"

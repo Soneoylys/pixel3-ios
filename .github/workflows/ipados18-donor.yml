@@ -5,7 +5,12 @@ on:
     branches: [codex/ipados18]
     paths:
       - .github/workflows/ipados18-donor.yml
+      - .github/workflows/ipados18-graphics.yml
+      - audio/redwood-hal/**
+      - gpu/mesa-ios/**
+      - gpu/metal/**
       - tools/ipados18-donor.py
+      - tools/ipados18-root-drivers.py
       - tools/mkiosroot.sh
   workflow_dispatch:
 
@@ -13,12 +18,24 @@ permissions:
   contents: read
 
 jobs:
+  graphics:
+    uses: ./.github/workflows/ipados18-graphics.yml
+
   assemble:
     name: Assemble the 22H390 HFS+ root
+    needs: graphics
     runs-on: macos-15
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: blueline-ipados18-graphics
+          path: ${{ runner.temp }}/blueline-graphics
+      - name: Build the speaker HAL
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+        run: audio/redwood-hal/build.sh
       - name: Prepare the 22H390 donor images
         env:
           IPSW_URL: https://updates.cdn-apple.com/2026WinterFCS/97c69315-c496-45a3-9112-dca545d5188f/iPad_10.2_18.7.12_22H390_Restore.ipsw
@@ -42,7 +59,8 @@ jobs:
       - name: Build and check the root image
         run: |
           work="$RUNNER_TEMP/donor-root-22H390"
-          sudo tools/mkiosroot.sh --ipados18 "$work/inputs/OS.dmg" "$work/inputs/SystemOS.dmg" \
+          sudo tools/mkiosroot.sh --ipados18 --drivers "$RUNNER_TEMP/blueline-graphics" \
+            "$PWD/audio/redwood-hal/out/RedwoodAudio.driver" "$work/inputs/OS.dmg" "$work/inputs/SystemOS.dmg" \
             "$work/inputs/AppOS.dmg" "$work/root.img"
           root="$work/mount"
           mkdir "$root"
@@ -56,4 +74,11 @@ jobs:
           for cache in "$root/private/preboot/Cryptexes/OS/$dsc"/dyld_shared_cache_arm64*; do
             test "$cache" -ef "$root/$dsc/${cache##*/}"
           done
+          for binary in usr/lib/bluegl.dylib usr/lib/bluevk.dylib usr/lib/bluemetal.dylib \
+                        System/Library/Extensions/BlueMetal.bundle/BlueMetal \
+                        System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver/RedwoodAudio; do
+            test -x "$root/$binary"
+            test "$(lipo -archs "$root/$binary")" = arm64
+          done
+          test "$(cat "$root/usr/local/etc/bluemetal.procs")" = backboardd
           shasum -a 256 "$work/root.img"
