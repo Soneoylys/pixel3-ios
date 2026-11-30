@@ -1648,6 +1648,8 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   `--bluetooth` is now a no-op. launchd-build's output is byte-identical to the launchd-wp.plist test boots used.
 - mem61, no `bluebt=` boot-arg: rampatch + NVM in 1.2 s, BD_ADDR set, bluetoothd initialises the controller.
 - BTAudioHALPlugin.driver stays in HAL.disabled until Bluetooth audio is worked on.
+- kernel_task uses ~0.9 cores at idle with or without Bluetooth (mem61 vs mem62 `bluebt=0`), so not from BT. On the
+  phone the plugin is in HAL and mediaserverd stays idle with bluetoothd running.
 
 **Settings > Wallpaper current previews (mem46-56, 0263).**
 - Astronomy (AegirPoster): without Metal it crash-loops every boot (`-[__NSArrayM insertObject:atIndex:]: object
