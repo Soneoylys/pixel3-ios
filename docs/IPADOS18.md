@@ -15,7 +15,10 @@ python3 tools/ipados18-donor.py inspect path/to/iPad_10.2_18.7.12_22H390_Restore
 ```
 
 The tool checks the build and the J171AP erase-install identity, then prints
-the archive members. The OS and SystemOS images are AEA-wrapped in this build.
+the archive members. It checks the three original boot trust-cache members
+against the SHA-384 digests in that identity's build manifest. Inspection
+and extraction keep the original IMG4 payload containers. The OS and
+SystemOS images are AEA-wrapped in this build.
 Keep the original IPSW and extracted Apple files in local, ignored storage.
 
 Extract the selected members to a new directory under `work/`. The extractor
@@ -127,7 +130,10 @@ pmap. SDM845 retains the iOS 16 OSM clock requests and coherent idle path.
 The `ios-sweet` 0015 patch lets startup describe the trust-cache service as
 unavailable when the standalone kernel has no AppleImage4 or AMFI provider.
 Cache loads return unsupported and lookups return no match. Signed userland
-startup remains a separate validation step.
+startup remains a separate validation step. In the original donor files,
+the CodeDirectory hashes for launchd, dyld and SpringBoard match entries in
+the static Apple trust cache. The standalone kernel still needs a provider
+to consume those caches.
 The staging script also carries upstream's load-based CPU governor,
 including per-cluster idle accounting, touch and key boost and the optional
 LMh thermal guard.

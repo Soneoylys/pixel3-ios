@@ -2,6 +2,7 @@
 """Inspect the iPad 7 Wi-Fi restore inputs or create a Pixel 3 bring-up ADT."""
 
 import argparse
+import hashlib
 import plistlib
 import shutil
 import struct
@@ -18,12 +19,13 @@ VERSION = '18.7.12'
 BUILD = '22H390'
 MODEL = 'iPad7,11'
 BOARD = 'J171AP'
-COMPONENTS = ('DeviceTree', 'KernelCache', 'OS', 'Cryptex1,SystemOS', 'Cryptex1,AppOS')
 ROOT_IMAGES = {
     'OS': 'OS.dmg',
     'Cryptex1,SystemOS': 'SystemOS.dmg',
     'Cryptex1,AppOS': 'AppOS.dmg',
 }
+TRUST_CACHES = ('StaticTrustCache', 'Cryptex1,SystemTrustCache', 'Cryptex1,AppTrustCache')
+COMPONENTS = ('DeviceTree', 'KernelCache', *ROOT_IMAGES, *TRUST_CACHES)
 
 
 def donor_components(archive):
@@ -46,6 +48,10 @@ def donor_components(archive):
     for name in paths.values():
         if archive.getinfo(name).is_dir():
             raise ValueError(f'expected an IPSW file at {name}')
+    for key in TRUST_CACHES:
+        expected = components[key]['Digest']
+        if hashlib.sha384(archive.read(paths[key])).digest() != expected:
+            raise ValueError(f'{key}: IPSW member does not match the build manifest')
     return paths
 
 
