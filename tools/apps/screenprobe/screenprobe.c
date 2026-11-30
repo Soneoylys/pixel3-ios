@@ -49,7 +49,7 @@ number(id target, const char *selector)
 
 typedef void (*home_fn)(id, SEL, id, id, id, double, unsigned long, id);
 static home_fn home_orig;
-typedef id (*surf_fn)(id, SEL, long, long, id);
+typedef id (*surf_fn)(id, SEL, long, long, unsigned long);
 static surf_fn surf_orig;
 
 /* -[PBFHomeScreenPreviewImageBuilder homeScreenImageForConfiguration:unlockedPosterSnapshot:screen:imageScaleRelativeToScreen:options:completion:] */
@@ -64,7 +64,7 @@ home_hook(id self, SEL cmd, id configuration, id snapshot, id screen, double sca
 
 /* +[IOSurface(BaseBoard) bs_IOSurfaceWithWidth:height:options:]: log zero sizes with the callers */
 static id
-surf_hook(id self, SEL cmd, long width, long height, id options)
+surf_hook(id self, SEL cmd, long width, long height, unsigned long options)
 {
 	if (width < 1 || height < 1) {
 		void *frames[12];
@@ -83,12 +83,61 @@ surf_hook(id self, SEL cmd, long width, long height, id options)
 		}
 		NSLog(CFSTR("SCREENPROBE: bs_IOSurface %ldx%ld from%s"), width, height, line);
 	}
-	return surf_orig(self, cmd, width, height, options);
+	id surface = surf_orig(self, cmd, width, height, options);
+	if (width >= 1 && height >= 1) {
+		NSLog(CFSTR("SCREENPROBE: bs_IOSurface %ldx%ld options 0x%lx -> %@"), width, height, options, surface);
+	}
+	return surface;
+}
+
+typedef id (*ifv_fn)(id, SEL, id);
+static ifv_fn ifv_orig;
+
+/* -[PBFHomeScreenPreviewImageBuilder _imageForView:]: CARenderer into a Metal texture on an IOSurface */
+static id
+ifv_hook(id self, SEL cmd, id view)
+{
+	id layer = view != nil ? send(view, "layer") : nil;
+	CGRect b = rect(layer, "bounds");
+	id image = ifv_orig(self, cmd, view);
+	CGSize z = image != nil ? ((CGSize (*)(id, SEL))objc_msgSend)(image, sel_registerName("size")) : CGSizeMake(-1, -1);
+	void *(*mtl)(void) = (void *(*)(void))dlsym(RTLD_DEFAULT, "MTLCreateSystemDefaultDevice");
+	NSLog(CFSTR("SCREENPROBE: _imageForView layer %gx%g contentsScale %g sublayers %ld -> image %p %gx%g CGImage %p; device %p"),
+	    b.size.width, b.size.height, number(layer, "contentsScale"),
+	    layer != nil ? (long)((CFIndex (*)(id, SEL))objc_msgSend)(send(layer, "sublayers"), sel_registerName("count")) : -1L,
+	    image, z.width, z.height, image != nil ? send(image, "CGImage") : nil, mtl != NULL ? mtl() : NULL);
+	return image;
+}
+
+typedef id (*bcg_fn)(id, SEL);
+static bcg_fn bcg_orig;
+
+/* -[BSCGImageFromIOSurfaceBuilder buildCGImage]: log failures with the builder's state */
+static id
+bcg_hook(id self, SEL cmd)
+{
+	id image = bcg_orig(self, cmd);
+	if (image == nil) {
+		Ivar v = class_getInstanceVariable(object_getClass(self), "_surface");
+		id surface = v != NULL ? object_getIvar(self, v) : nil;
+		NSLog(CFSTR("SCREENPROBE: buildCGImage nil: %@ surface %@"), self, surface);
+	}
+	return image;
 }
 
 static void
 install_hooks(void)
 {
+	Class cb = objc_getClass("BSCGImageFromIOSurfaceBuilder");
+	Method cm = cb != Nil ? class_getInstanceMethod(cb, sel_registerName("buildCGImage")) : NULL;
+	if (cm != NULL && bcg_orig == NULL) {
+		bcg_orig = (bcg_fn)method_setImplementation(cm, (IMP)bcg_hook);
+	}
+	Class b = objc_getClass("PBFHomeScreenPreviewImageBuilder");
+	Method f = b != Nil ? class_getInstanceMethod(b, sel_registerName("_imageForView:")) : NULL;
+	if (f != NULL && ifv_orig == NULL) {
+		ifv_orig = (ifv_fn)method_setImplementation(f, (IMP)ifv_hook);
+	}
 	Class builder = objc_getClass("PBFHomeScreenPreviewImageBuilder");
 	Method m = builder != Nil ? class_getInstanceMethod(builder,
 	    sel_registerName("homeScreenImageForConfiguration:unlockedPosterSnapshot:screen:imageScaleRelativeToScreen:options:completion:")) : NULL;

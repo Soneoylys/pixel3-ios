@@ -1626,6 +1626,24 @@ calling process instead of mediaserverd. vtenc `inproc`:
 So: H.264 at 640x480 is a usable recording path today (Camera records in mediaserverd, which runs the encoder
 in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p speed.
 
+**Settings > Wallpaper current previews (mem46-56, 0263).**
+- Astronomy (AegirPoster): without Metal it crash-loops every boot (`-[__NSArrayM insertObject:atIndex:]: object
+  cannot be nil`, nil device); with BlueMetal it starts but passes the 200 MB InactiveSoft limit and its held prewarm
+  assertion stalls PosterBoard's snapshot queue. mem46 left `AegirProxyApp.app` out (`phonetest --rm`): the queue
+  cycles, previews still grey. Durable handling open.
+- `tools/apps/screenprobe` (dylib in PosterBoard): mainScreen is right (375x750 pt, scale 3); the preview builder
+  gets imageScale 1/3. The cached unlocked snapshot (`RuntimeSnapshot-home.atx`, ASTC 4x4 1125x2250) decodes on
+  the Mac (astcenc) to the stock gradient, so the extension side works.
+- `-[PBFHomeScreenPreviewImageBuilder _imageForView:]` renders the view with a CARenderer into a Metal texture on
+  an IOSurface from `+[IOSurface bs_IOSurfaceWithWidth:height:options:]`, which returned nil for 375x750: it checks
+  the size against `IOSurfaceGetPropertyMaximum`, and every maximum was 0 (`tools/bluerun/surfmax`). The library
+  reads them from IOCoreSurfaceRoot selector 13 (+8 bytes per row, +0xc width, +0x10 height); SweetSurface filled
+  only the alignment masks. The nil image then gave the 0x0 BaseBoard surfaces seen in 0259's log.
+- 0263 publishes 16384 x 16384 and 16384 * 16 bytes per row (what create() enforces). mem56 (PosterBoard in
+  bluemetal.procs): `_imageForView` returns 375x750 images; the home preview shows icons and widgets on black.
+  Open: the wallpaper under them (the ASTC snapshot layer) and the lock preview (still grey).
+- `bluels` takes `%20` for spaces, new `bluecp` copies a file to a space-free path (bluesh splits on spaces).
+
 **backboardd SIGSEGV in frame_end (mem42, mem45).** blueeagl-gl's frame_end+0xf1c (eagl.c), called from glFlush at
 frame 100: a diagnostic left from the icon work read every byte of each 64-px-wide format-0 IOSurface without
 `IOSurfaceLock` at frames 100/300/600; a surface whose pages were not mapped faulted. Removed. mem45 ran past frame
