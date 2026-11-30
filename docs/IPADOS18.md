@@ -105,6 +105,11 @@ bring-up.
 bluegpu=8 bluegpu_mhz=710 bluegpu_dcvs=1 bluedpu_flip=1 sweetfb_noconsole=1 sweetfb_hz=60 bluesnd=4
 ```
 
+The staged UFS and HFS+ root defaults to read-only. For a writable root on a
+prepared Pixel `userdata` volume, include `ufsrw=1 rootrw=1` in the payload
+command line. `ufsrw` enables partition-bounded block writes and `rootrw`
+mounts the journaled HFS+ volume writable for `/private/var`.
+
 ```sh
 p2-shim/test/run-qemu.sh
 p2-shim/test/run-qemu.sh 'testkernel ok' ipados18

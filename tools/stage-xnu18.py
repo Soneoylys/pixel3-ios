@@ -280,6 +280,13 @@ def stage_storage(tree, source):
          '#include <vm/vm_kern_xnu.h>\n')
     # Preserve the reference's checked, opt-in writes and 64-bit DMA.
     apply(tree, source, '0030')
+    # The donor builder makes a clean journaled HFS+ image.
+    vfs = 'bsd/vfs/vfs_subr.c'
+    root, = apply(tree, source, '0031', {vfs: (0,)}, exclude='bsd/sweet_hfs/core/hfs_vfsutils.c')[vfs]
+    anchor = '#include <sys/param.h>\n'
+    edit(tree, vfs, anchor, anchor + '#include <pexpert/pexpert.h>\n')
+    anchor = '\t\tmp = vfs_rootmountalloc_internal(vfsp, "root_device");\n\t\tmp->mnt_devvp = rootvp;\n'
+    edit(tree, vfs, anchor, anchor + additions(root))
     apply(tree, source, '0034')
 
     # The upstream OSM driver runs when UFS root startup completes. Its iOS
