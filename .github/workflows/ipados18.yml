@@ -236,18 +236,22 @@ jobs:
         run: |
           build="$PWD/work/stock-boot"
           fw="$build/firmware"
+          # Driver settings from upstream's blueui/bluetest sets for the assembled root.
+          boot_args='debug=0xc serial=3 cpus=1 keepsyms=1 rd=ufsroot0 ignition_level=1'
+          boot_args+=' bluegpu=8 bluegpu_mhz=710 bluegpu_dcvs=1 bluedpu_flip=1 sweetfb_noconsole=1 sweetfb_hz=60 bluesnd=4'
           python3 tools/ipados18-donor.py adt "$build/DeviceTree.j171ap.im4p" "$build/blueline.adt" \
             --gpu-fw work/fw/a630_gmu.bin --gpu-sqe "$fw/a630_sqe.fw" --gpu-zap "$fw/a630_zap.mdt" \
             --wlan-fw "$fw" --adsp-fw "$fw" --haptic-fw "$fw"
           python3 tools/mkpayload.py "$build/kernel.development.sweet" "$build/blueline.adt" "$build/payload.bin" \
-            --boot-args ipados18 --cmdline 'debug=0xc serial=3 cpus=1 keepsyms=1 rd=ufsroot0 ignition_level=1'
+            --boot-args ipados18 --cmdline "$boot_args"
           p2-shim/build.sh "$build/payload.bin" "$build/boot.img"
-          PYTHONPATH="$PWD/tools" python3 - "$build" <<'PY'
+          PYTHONPATH="$PWD/tools" python3 - "$build" "$boot_args" <<'PY'
           import sys
           import zlib
           from pathlib import Path
 
           import bootimg
+          from mkpayload import HDR_IPADOS18
 
           build = Path(sys.argv[1])
           stock_bytes = (build / "boot.img").read_bytes()
@@ -262,7 +266,9 @@ jobs:
           shim = stream.decompress(image["kernel"])
           assert stream.eof and shim[56:60] == b"ARM\x64"
           assert stream.unused_data == stock["dtb"]
-          assert (build / "payload.bin").read_bytes() in shim
+          payload = (build / "payload.bin").read_bytes()
+          assert HDR_IPADOS18.unpack_from(payload)[-1].rstrip(b"\0") == sys.argv[2].encode()
+          assert payload in shim
           print("Verified the production arm64 shim, exact Darwin 24 payload and both stock DTBs")
           PY
           shasum -a 256 p2-shim/out/shim.img

@@ -77,6 +77,11 @@ CS40L20 firmware.
 
 CI also builds the production Pixel 3 shim with the iPadOS 18 handoff
 fixture. [Production shim build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46332255577/job/141564532997)
+The stock-image job uses the real Darwin 24 kernel, J171AP tree, Pixel
+vendor firmware and both DTBs from Google's Pixel 3 factory image. It
+reopens the Android boot image and checks the embedded payload and stock
+load parameters.
+[Stock-based boot image build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46332707803/job/141568706033)
 
 Select the Darwin 24 `boot_args` layout when packing the kernel:
 
@@ -90,6 +95,14 @@ The stock donor kernel serves as an ABI reference. The payload expects an XNU
 kernel built for the Pixel 3. The iOS 16 CLI defaults continue to produce
 the original payload format. Use the QEMU harness to check both handoffs with
 the stand-in kernel.
+
+The stock-image CI job selects the upstream GPU, DPU and speaker settings
+for a root image assembled with `--drivers`. It keeps one CPU enabled for
+bring-up.
+
+```text
+bluegpu=8 bluegpu_mhz=710 bluegpu_dcvs=1 bluedpu_flip=1 sweetfb_noconsole=1 sweetfb_hz=60 bluesnd=4
+```
 
 ```sh
 p2-shim/test/run-qemu.sh
