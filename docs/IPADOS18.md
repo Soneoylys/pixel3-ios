@@ -41,8 +41,16 @@ core for bring-up. The canvas uses the Pixel's existing 1125×2250 pipeline.
 The 22H390 SpringBoard Home Screen layout uses the display bounds and scale,
 artwork subtype, home-button type and MobileGestalt's `DeviceClassNumber`.
 MobileGestalt derives that class from the `hw.product` prefix.
-The donor keeps the iPad device class while the roadmap's phone-layout
-feature flag remains unverified.
+
+The 22H390 SpringBoardHome lookup also reads
+`SBHomeScreenScreenTypeOverride` through SpringBoardFoundation.
+`D22` selects the iPhone X icon grid. SpringBoardHome reads that preference
+only when `os_variant_has_internal_content("com.apple.SpringBoard")` is true.
+The stock 22H390 restore has a customer `SystemVersion.plist` with no
+`ReleaseType` key, which leaves that check false. The port keeps the donor's
+iPad device class. The roadmap's phone grid still needs a working path for
+the customer restore.
+[Apple OS variant implementation](https://github.com/apple-oss-distributions/Libc/blob/main/libdarwin/variant.c)
 
 The macOS root-image tool can assemble locally prepared OS, SystemOS and
 AppOS disk images into the Blueline HFS+ layout. This mode keeps the donor's
