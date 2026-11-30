@@ -166,3 +166,103 @@ jobs:
           name: blueline-darwin24-development
           path: ${{ runner.temp }}/dxb/build/xnu.obj/kernel.development.sweet
           if-no-files-found: error
+
+  stock-boot:
+    name: Pack the iPadOS 18 payload with the stock Pixel 3 DTBs
+    needs: darwin24
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      DONOR_URL: https://updates.cdn-apple.com/2026WinterFCS/97c69315-c496-45a3-9112-dca545d5188f/iPad_10.2_18.7.12_22H390_Restore.ipsw
+      DONOR_TREE_SHA256: acf9c6110f7c65936f72cc606a858f2f8008ac153d19bb4488e9ef767d1ffa01
+      STOCK_BOOT_SHA256: 5c1ce19e814e2f198baa877a7351306079272fe67e13404e31f3bab213bb506e
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Soneoylys/UniXNU-blueline
+          ref: d4951ff90c00ad37cc6ba92c92354259f47360c1
+          path: work/boot-reference
+          sparse-checkout: |
+            scripts/fetch-blueline-factory.py
+            scripts/prepare-blueline-gpu.py
+            firmware/adreno630.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: blueline-darwin24-development
+          path: work/stock-boot
+      - name: Prepare the pinned donor and Pixel factory inputs
+        run: |
+          brew install lld sevenzip
+          echo "$(brew --prefix llvm@18)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          ref="$PWD/work/boot-reference"
+          build="$PWD/work/stock-boot"
+          python3 "$ref/scripts/fetch-blueline-factory.py" --out "$build" 'image-*.zip/boot.img' 'image-*.zip/vendor.img'
+          printf '%s  %s\n' "$STOCK_BOOT_SHA256" "$build/boot.img" | shasum -a 256 --check
+          PYTHONPATH="$PWD/tools" python3 - "$ref" "$build" <<'PY'
+          import hashlib
+          import json
+          import os
+          import runpy
+          import sys
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          donor = runpy.run_path("tools/ipados18-donor.py")
+          reference, output = map(Path, sys.argv[1:])
+          fetch = runpy.run_path(str(reference / "scripts/fetch-blueline-factory.py"))
+          with ZipFile(fetch["HttpRangeFile"](os.environ["DONOR_URL"])) as archive:
+              tree = archive.read(donor["donor_components"](archive)["DeviceTree"])
+          if hashlib.sha256(tree).hexdigest() != os.environ["DONOR_TREE_SHA256"]:
+              raise SystemExit("Donor DeviceTree differs from the 22H390 pin")
+          (output / "DeviceTree.j171ap.im4p").write_bytes(tree)
+
+          stock = runpy.run_path(str(reference / "scripts/prepare-blueline-gpu.py"))
+          pins = json.loads((reference / "firmware/adreno630.json").read_text())
+          vendor = output / "vendor.img"
+          if stock["digest"](vendor) != pins["vendor_sparse_sha256"]:
+              raise SystemExit("Pixel vendor image differs from the factory pin")
+          stock["unsparse"](vendor, output / "vendor.raw", pins["vendor_raw_bytes"])
+          PY
+          7zz e "$build/vendor.raw" "-o$build/firmware" -y -bso0 -bsp0 \
+            'firmware/adsp.*' firmware/wlanmdsp.mbn firmware/bdwlan-blueline.bin \
+            firmware/a630_sqe.fw 'firmware/a630_zap.*' 'firmware/cs40l20.*'
+          tools/fetch-gpu-fw.sh
+      - name: Build and verify the stock-based boot image
+        run: |
+          build="$PWD/work/stock-boot"
+          fw="$build/firmware"
+          python3 tools/ipados18-donor.py adt "$build/DeviceTree.j171ap.im4p" "$build/blueline.adt" \
+            --gpu-fw work/fw/a630_gmu.bin --gpu-sqe "$fw/a630_sqe.fw" --gpu-zap "$fw/a630_zap.mdt" \
+            --wlan-fw "$fw" --adsp-fw "$fw" --haptic-fw "$fw"
+          python3 tools/mkpayload.py "$build/kernel.development.sweet" "$build/blueline.adt" "$build/payload.bin" \
+            --boot-args ipados18 --cmdline 'debug=0xc serial=3 cpus=1 keepsyms=1 rd=ufsroot0 ignition_level=1'
+          p2-shim/build.sh "$build/payload.bin" "$build/boot.img"
+          PYTHONPATH="$PWD/tools" python3 - "$build" <<'PY'
+          import sys
+          import zlib
+          from pathlib import Path
+
+          import bootimg
+
+          build = Path(sys.argv[1])
+          stock_bytes = (build / "boot.img").read_bytes()
+          image_bytes = Path("p2-shim/out/shim.img").read_bytes()
+          assert len(image_bytes) <= len(stock_bytes)
+          stock = bootimg.parse(stock_bytes)
+          image = bootimg.parse(image_bytes)
+          assert image["header_version"] == 1
+          for field in ("page_size", "kernel_addr", "ramdisk_addr", "tags_addr", "os_version_raw"):
+              assert image[field] == stock[field], field
+          stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
+          shim = stream.decompress(image["kernel"])
+          assert stream.eof and shim[56:60] == b"ARM\x64"
+          assert stream.unused_data == stock["dtb"]
+          assert (build / "payload.bin").read_bytes() in shim
+          print("Verified the production arm64 shim, exact Darwin 24 payload and both stock DTBs")
+          PY
+          shasum -a 256 p2-shim/out/shim.img
