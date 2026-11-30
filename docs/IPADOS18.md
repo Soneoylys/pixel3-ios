@@ -57,14 +57,15 @@ GitHub Actions assembled the 16 GiB HFS+ root from the full 22H390 restore
 inputs. The workflow ran `fsck_hfs` and reopened the image to check the build
 number, launchd, SpringBoard and the ARM64 dyld cache links. The raw image
 remains on the runner during verification.
-[Full donor image build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46316050474)
+[Full donor image build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46329190509)
 
 ## Build and pack the kernel
 
-GitHub Actions built and uploaded `blueline-darwin24-development` from
-`dfa34c8` with Metal plugin discovery and the upstream CPU governor.
-Both shim layouts passed.
-[Kernel and shim build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46318580658)
+GitHub Actions built and uploaded `blueline-darwin24-development` and the
+RedwoodAudio HAL from `af82bb5`. Both shim layouts passed. The downloaded
+kernel packed with the J171AP device tree and Pixel GPU, WLAN, ADSP and
+CS40L20 firmware.
+[Kernel, shim and speaker HAL build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46330897456)
 
 Select the Darwin 24 `boot_args` layout when packing the kernel:
 
