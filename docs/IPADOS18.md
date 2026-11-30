@@ -71,7 +71,7 @@ Select the Darwin 24 `boot_args` layout when packing the kernel:
 ```sh
 python3 tools/mkpayload.py work/kernel-ipados18 work/blueline-j171ap.adt \
     work/payload-ipados18.bin --boot-args ipados18 \
-    --cmdline 'debug=0xc serial=3 cpus=1 keepsyms=1 rd=ufsroot0'
+    --cmdline 'debug=0xc serial=3 cpus=1 keepsyms=1 rd=ufsroot0 ignition_level=1'
 ```
 
 The stock donor kernel serves as an ABI reference. The payload expects an XNU
@@ -139,6 +139,10 @@ and touch and key boost. The display stack also carries the upstream
 brightness service and cached CPU composition for overlapping layers.
 The 60 Hz vsync worker follows the panel's TE signal, and IOMobileFramebuffer
 reports presentation timestamps using the upstream FrameInfo interface.
+The 22H390 framebuffer client sends a 0x514-byte swap record to selector 5.
+The kernel translates its swap ID, surface IDs, rectangles and layer mask
+into the record consumed by the upstream CPU and DPU paths. The
+0x46c-byte format remains accepted.
 The DPU's detached app layer uses its own drawable pool and only waits for
 the previous buffers being replaced. The GPU clock floor follows active
 swaps. The 22H390 display server's accelerated renderer creates a Metal

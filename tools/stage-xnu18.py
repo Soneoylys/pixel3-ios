@@ -539,6 +539,34 @@ def stage_display_layers(tree):
     apply(tree, board, '0234')
 
 
+def stage_display_swap_abi(tree):
+    fb = 'iokit/Kernel/arm/SweetFramebuffer.cpp'
+    # 22H390 sends 0x514 bytes to selector 5. The swap ID, surface IDs,
+    # both rectangle arrays and the enabled mask moved together by 0x48.
+    # Normalize that range before the upstream CPU and DPU paths read it.
+    edit(tree, fb,
+         '\t\tif (args->structureInputDescriptor != NULL ||\n'
+         '\t\t    args->structureInputSize < SWEET_FB_SWAP_REC_SIZE) {\n'
+         '\t\t\tret = kIOReturnBadArgument;\n'
+         '\t\t\tbreak;\n'
+         '\t\t}\n'
+         '\t\tmemcpy(rec, args->structureInput, sizeof(rec));\n',
+         '\t\tconst uint8_t *input = (const uint8_t *)args->structureInput;\n'
+         '\t\tif (args->structureInputDescriptor != NULL || input == NULL) {\n'
+         '\t\t\tret = kIOReturnBadArgument;\n'
+         '\t\t\tbreak;\n'
+         '\t\t}\n'
+         '\t\tif (args->structureInputSize == 0x514) {\n'
+         '\t\t\tbzero(rec, sizeof(rec));\n'
+         '\t\t\tmemcpy(rec + 0x50, input + 0x98, 0x108 - 0x50);\n'
+         '\t\t} else if (args->structureInputSize == sizeof(rec)) {\n'
+         '\t\t\tmemcpy(rec, input, sizeof(rec));\n'
+         '\t\t} else {\n'
+         '\t\t\tret = kIOReturnBadArgument;\n'
+         '\t\t\tbreak;\n'
+         '\t\t}\n')
+
+
 def stage_power_sensors(tree):
     board = REPO / 'xnu' / 'patches'
     catalog = 'iokit/KernelConfigTables.cpp'
@@ -737,6 +765,7 @@ def stage(tree, sweet, hfs=None, target_header=None):
     apply(tree, REPO / 'xnu' / 'patches', '0215')
     stage_display_timing(tree)
     stage_display_layers(tree)
+    stage_display_swap_abi(tree)
     stage_power_sensors(tree)
     stage_wifi(tree)
     stage_cpu_scaling(tree)
