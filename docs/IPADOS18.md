@@ -85,7 +85,7 @@ The stock-image job uses the real Darwin 24 kernel, J171AP tree, Pixel
 vendor firmware and both DTBs from Google's Pixel 3 factory image. It
 reopens the Android boot image and checks the embedded payload and stock
 load parameters.
-[Stock-based boot image build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46334960860/job/141575542076)
+[Stock-based boot image build](https://github.com/Soneoylys/pixel3-ios/actions/runs/46503053501/job/142155270480)
 
 Select the Darwin 24 `boot_args` layout when packing the kernel:
 

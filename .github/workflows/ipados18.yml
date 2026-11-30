@@ -18,7 +18,7 @@ env:
 jobs:
   speaker-hal:
     name: Build the RedwoodAudio HAL
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -36,7 +36,7 @@ jobs:
           if-no-files-found: error
 
   shim:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 25
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
@@ -56,7 +56,7 @@ jobs:
 
   root-layout:
     name: Check the iPadOS 18 root image layout
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
