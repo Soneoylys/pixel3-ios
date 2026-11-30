@@ -272,9 +272,11 @@ jobs:
           python3 tools/mkpayload.py "$build/kernel.development.sweet" "$build/blueline.adt" "$build/payload.bin" \
             --boot-args ipados18 --cmdline "$boot_args"
           p2-shim/build.sh "$build/payload.bin" "$build/boot.img"
+          cp p2-shim/out/shim.img "$build/baseline-boot.img"
           PYTHONPATH="$PWD/tools" python3 - "$build" "$boot_args" <<'PY'
           import runpy
           import struct
+          import subprocess
           import sys
           import zlib
           from pathlib import Path
@@ -285,37 +287,45 @@ jobs:
 
           build = Path(sys.argv[1])
           stock_bytes = (build / "boot.img").read_bytes()
-          image_bytes = Path("p2-shim/out/shim.img").read_bytes()
-          assert len(image_bytes) <= len(stock_bytes)
           stock = bootimg.parse(stock_bytes)
-          image = bootimg.parse(image_bytes)
-          assert image["header_version"] == 1
-          for field in ("page_size", "kernel_addr", "ramdisk_addr", "tags_addr", "os_version_raw"):
-              assert image[field] == stock[field], field
-          stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
-          shim = stream.decompress(image["kernel"])
-          assert stream.eof and shim[56:60] == b"ARM\x64"
-          assert stream.unused_data == stock["dtb"]
+
+          def check_boot_image(path, payload):
+              image_bytes = path.read_bytes()
+              assert len(image_bytes) <= len(stock_bytes)
+              image = bootimg.parse(image_bytes)
+              assert image["header_version"] == 1
+              for field in ("page_size", "kernel_addr", "ramdisk_addr", "tags_addr", "os_version_raw"):
+                  assert image[field] == stock[field], field
+              stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
+              shim = stream.decompress(image["kernel"])
+              assert stream.eof and shim[56:60] == b"ARM\x64"
+              assert stream.unused_data == stock["dtb"]
+              assert HDR_IPADOS18.unpack_from(payload)[-1].rstrip(b"\0") == sys.argv[2].encode()
+              assert payload in shim
+
           payload = (build / "payload.bin").read_bytes()
-          assert HDR_IPADOS18.unpack_from(payload)[-1].rstrip(b"\0") == sys.argv[2].encode()
-          assert payload in shim
+          check_boot_image(build / "baseline-boot.img", payload)
           print("Verified the production arm64 shim, exact Darwin 24 payload and both stock DTBs")
-          # Check placement and exact bytes independently of native provider startup.
           trust = (build / "boot-trust.bin").read_bytes()
+
+          def check_trust_payload(candidate):
+              _, _, count, vm, _, dram, _, _, adt_off, adt_size, _ = HDR_IPADOS18.unpack_from(candidate)
+              root, _ = adt.parse(candidate[adt_off:adt_off + adt_size])
+              tc = root.child("chosen").child("memory-map").get("TrustCache")
+              pa, length = struct.unpack("<QQ", tc)
+              va = vm + pa - dram
+              parts = [SEG.unpack_from(candidate, HDR_IPADOS18.size + SEG.size * i) for i in range(count)]
+              segment, = [part for part in parts if part[0] == va]
+              _, reserved, data_off, data_size = segment
+              assert pa >= dram and pa % PAGE == 0
+              assert va + reserved <= min(part[0] for part in parts if part != segment)
+              assert length == data_size == len(trust) and candidate[data_off:data_off + data_size] == trust
+              return count
+
           candidate, _ = pack_payload((build / "kernel.development.sweet").read_bytes(),
                                       (build / "blueline.adt").read_bytes(), sys.argv[2],
                                       boot_args="ipados18", trust_cache=trust)
-          _, _, count, vm, _, dram, _, _, adt_off, adt_size, _ = HDR_IPADOS18.unpack_from(candidate)
-          root, _ = adt.parse(candidate[adt_off:adt_off + adt_size])
-          tc = root.child("chosen").child("memory-map").get("TrustCache")
-          pa, length = struct.unpack("<QQ", tc)
-          va = vm + pa - dram
-          parts = [SEG.unpack_from(candidate, HDR_IPADOS18.size + SEG.size * i) for i in range(count)]
-          segment, = [part for part in parts if part[0] == va]
-          _, reserved, data_off, data_size = segment
-          assert pa >= dram and pa % PAGE == 0
-          assert va + reserved <= min(part[0] for part in parts if part != segment)
-          assert length == data_size == len(trust) and candidate[data_off:data_off + data_size] == trust
+          count = check_trust_payload(candidate)
           print("Verified the original 22H390 static and SystemOS caches below the Darwin 24 kernel")
           donor = runpy.run_path("tools/ipados18-donor.py")
           donor["emit_prelinked_kernel"](
@@ -325,8 +335,11 @@ jobs:
           linked, _ = pack_payload((build / "kernel.prelinked").read_bytes(),
                                    (build / "blueline.adt").read_bytes(), sys.argv[2],
                                    boot_args="ipados18", trust_cache=trust)
-          _, _, linked_count, _, _, _, _, _, _, _, _ = HDR_IPADOS18.unpack_from(linked)
-          assert linked_count > count
-          print("Packed the native kernel with original donor providers and trust caches for CI verification")
+          assert check_trust_payload(linked) > count
+          linked_payload = build / "prelinked-payload.bin"
+          linked_payload.write_bytes(linked)
+          subprocess.run(["p2-shim/build.sh", str(linked_payload), str(build / "boot.img")], check=True)
+          check_boot_image(Path("p2-shim/out/shim.img"), linked)
+          print("Verified the production boot image with the original donor providers and trust caches")
           PY
-          shasum -a 256 p2-shim/out/shim.img
+          shasum -a 256 "$build/baseline-boot.img" p2-shim/out/shim.img
