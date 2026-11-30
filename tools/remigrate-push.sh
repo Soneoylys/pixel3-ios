@@ -46,6 +46,7 @@ for k, j in keep.items():
         j['_PanicOnCrasX'] = j.pop('_PanicOnCrash')
     jobs[k] = j
 jobs[t.BLUERUN_KEY] = dict(t.BLUERUN_JOB)
+t.bluetooth_jobs(jobs)
 plistlib.dump(data, open(out, 'wb'), fmt=plistlib.FMT_BINARY)
 print('launchd.plist: %d jobs (mobileassetd %s, bluerun added)' % (len(jobs), 'back' if keep else 'MISSING'))
 # what migration-reset.py leaves: no "migration done" keys

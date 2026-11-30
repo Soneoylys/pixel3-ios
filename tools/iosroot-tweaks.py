@@ -20,8 +20,8 @@ NOTES.md; the code here is our own):
                   build.sh) installed in System/Library/Audio/Plug-Ins/HAL;
                   VirtualAudio kept (mediaserverd needs it), and put back if
                   an older run moved it aside; BTAudioHALPlugin.driver moved
-                  to HAL.disabled (bluetoothd is not run: the plugin retried
-                  its connection in a tight loop, ~1.2 cores of mediaserverd
+                  to HAL.disabled (Bluetooth audio not done yet; without
+                  bluetoothd the plugin retried its connection in a loop, ~1.2 cores of mediaserverd
                   and launchd at idle, LOG.md 2026-11-23); MediaToolbox's
                   StartRecorderServer key removed again (it gates the camera
                   capture servers too)
@@ -30,6 +30,17 @@ NOTES.md; the code here is our own):
   Setup           marked done, mini-buddies off
   activation      mobileactivationd data ark says Activated (the kernel's
                   device tree selects its no-server "Hactivation" path)
+  bluetooth       (kernel 0265: on unless bluebt=0) bluetoothd, BlueTool,
+                  bluetoothuserd and the BTServer jobs kept; bluetoothd
+                  gets BT_HCI_TRANSPORT=H4BC:POSIX:com.apple.uart.bluetooth,
+                  3000000 (the kernel control 0257 makes); BlueTool runs
+                  /usr/local/bin/bluetool -R (the stock one only knows
+                  Broadcom); job com.blueline.btup runs /usr/local/bin/btup
+                  --bridge once per boot (firmware load, BD_ADDR, HCI
+                  bridge; log /private/var/tmp/btup.log). btup and bluetool
+                  (tools/bt/build.sh) and the WCN3990 firmware (work/fw/bt,
+                  not in git) are installed when present. Follows
+                  ios-redfin's tools-claude/bt-launchd.py.
   bluerun         launchd job com.blueline.bluerun: /usr/local/bin/bluerun
                   once per boot, as root (the test runner of
                   tools/phonetest.sh --run; the binary itself is pushed
@@ -75,8 +86,54 @@ KEEP_KEYS = ('/System/Library/LaunchDaemons/com.apple.CommCenter-noncellular.pli
 
 
 def denied(key, job):
-    """Whether launchd job KEY is removed: a DENY word in its label, not in KEEP_KEYS."""
-    return key not in KEEP_KEYS and any(w in job.get('Label', '') for w in DENY)
+    """Whether launchd job KEY is removed: a DENY word in its label, not in KEEP_KEYS or BT_LABELS."""
+    label = job.get('Label', '')
+    return key not in KEEP_KEYS and label not in BT_LABELS and any(w in label for w in DENY)
+
+
+BT_LABELS = ('com.apple.bluetoothd', 'com.apple.BlueTool', 'com.apple.bluetoothuserd', 'com.apple.BTServer.le',
+             'com.apple.BTServer.avrcp', 'com.apple.BTServer.map', 'com.apple.BTServer.pbap')
+BTUP_KEY = '/System/Library/LaunchDaemons/com.blueline.btup.plist'
+BTUP_JOB = {
+    'Label': 'com.blueline.btup',
+    'ProgramArguments': ['/usr/local/bin/btup', '--bridge'],
+    'RunAtLoad': True,
+    'LaunchOnlyOnce': True,
+    'UserName': 'root',
+    'StandardOutPath': '/private/var/tmp/btup.log',
+    'StandardErrorPath': '/private/var/tmp/btup.log',
+}
+BT_FILES = (('tools/bt/out/btup', 'usr/local/bin/btup', 0o755),
+            ('tools/bt/out/bluetool', 'usr/local/bin/bluetool', 0o755),
+            ('work/fw/bt/crbtfw21.tlv', 'usr/local/share/bt/crbtfw21.tlv', 0o644),
+            ('work/fw/bt/crnv21.bin', 'usr/local/share/bt/crnv21.bin', 0o644))
+
+
+def bluetooth_jobs(jobs):
+    """The Bluetooth job changes on a LaunchDaemons dict whose BT jobs were kept (see denied)."""
+    for job in jobs.values():
+        if job.get('Label') == 'com.apple.bluetoothd':
+            job.setdefault('EnvironmentVariables', {})['BT_HCI_TRANSPORT'] = \
+                'H4BC:POSIX:com.apple.uart.bluetooth,3000000'
+        if job.get('Label') == 'com.apple.BlueTool':
+            job['ProgramArguments'] = ['/usr/local/bin/bluetool', '-R']
+            job.pop('Program', None)
+    jobs[BTUP_KEY] = dict(BTUP_JOB)
+
+
+def bluetooth_files(root):
+    repo = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+    for src, dest, mode in BT_FILES:
+        src = os.path.join(repo, src)
+        if not os.path.exists(src):
+            print('bluetooth: %s missing, not installed' % src)
+            continue
+        dest = os.path.join(root, dest)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copyfile(src, dest)
+        os.chown(dest, 0, 0)
+        os.chmod(dest, mode)
+        print('bluetooth: installed', dest[len(root):])
 
 
 def read_plist(path):
@@ -119,7 +176,8 @@ def launchd_jobs(root):
         gone = sorted(k for k, j in jobs.items() if denied(k, j))
         for k in gone:
             del jobs[k]
-        print('launchd.plist: %d _PanicOnCrash renamed, %d jobs removed:' % (n, len(gone)))
+        bluetooth_jobs(jobs)
+        print('launchd.plist: %d _PanicOnCrash renamed, Bluetooth jobs set, %d jobs removed:' % (n, len(gone)))
         for k in gone:
             print('   ', k)
     rewrite(os.path.join(root, 'System/Library/xpc/launchd.plist'), change)
@@ -202,7 +260,7 @@ def audio_media(root):
         bt_aside = os.path.join(root, 'System/Library/Audio/Plug-Ins/HAL.disabled')
         os.makedirs(bt_aside, exist_ok=True)
         shutil.move(bt, bt_aside)
-        print('BTAudioHALPlugin.driver moved aside (no bluetoothd)')
+        print('BTAudioHALPlugin.driver moved aside (Bluetooth audio not working yet)')
     driver = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../audio/redwood-hal/out/RedwoodAudio.driver')
     if os.path.isdir(driver):
         dest = os.path.join(root, 'System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver')
@@ -239,6 +297,7 @@ def main():
         return
     launchd_jobs(root)
     bluerun_job(root)
+    bluetooth_files(root)
     containers(root)
     activation(root)
     audio_media(root)
