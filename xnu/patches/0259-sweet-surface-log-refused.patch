@@ -1,0 +1,29 @@
+0259: SweetSurface prints the creation properties of a refused surface (up to 32), as it does for pooled
+ones. mem34: PosterBoard's snapshot surfaces (name BaseBoard, BGRA) arrive as 0x0 and are refused
+(0xe00002bd), so Settings > Wallpaper shows grey previews; the properties show what size it meant.
+
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -104,6 +104,7 @@
+ }
+ 
+ static uint32_t sweet_surface_pool_logged;
++static uint32_t sweet_surface_refused_logged;
+ static void
+ sweet_surface_log_props(const char *creator, uint32_t id, OSDictionary *props)
+ {
+@@ -961,6 +962,14 @@
+ 			}
+ 		}
+ 	}
++	/* 0259: a refused surface also prints its creation properties (PosterBoard's 0x0 "BaseBoard"
++	 * snapshot surfaces, mem34: Settings > Wallpaper previews grey). */
++	if (ret != kIOReturnSuccess && sweet_surface_refused_logged < 32) {
++		char who[32];
++		proc_selfname(who, sizeof(who));
++		sweet_surface_refused_logged++;
++		sweet_surface_log_props(who, s->id, props);
++	}
+ 	if (ret != kIOReturnSuccess || sweet_surface_creates_logged < 64) {
+ 		char name[32];
+ 		proc_selfname(name, sizeof(name));

@@ -1626,6 +1626,20 @@ calling process instead of mediaserverd. vtenc `inproc`:
 So: H.264 at 640x480 is a usable recording path today (Camera records in mediaserverd, which runs the encoder
 in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p speed.
 
+**Brightness slider and wallpaper previews (mem33-35, 0259).**
+- Brightness slider: moves on screen, panel stays put. mem34 (backboardd os_log during a scripted drag): CoreBrightness
+  takes the slider ("User change: slider value 0.46, nits 130, nits physical 0"; "Unexpected nits type"; "Failed to
+  obtain ALS Curve info"), but AppleARMBacklight gets no `brightness` request; the only one in the boot was 1/65536
+  at start (3% floor). mem35, the same boot without thermalmonitord's job (`work/test/launchd-wp-notherm.plist`):
+  the drag sends `brightness` 30413, 31269, 32126 ... and DCS 0x51 follows (level 418, 46%). thermalmonitord (on
+  by default since 0245) blocks it; its os_log about the backlight is next.
+- 0259: SweetSurface prints the creation properties of refused surfaces. PosterBoard's refused ones (mem35):
+  `Name=BaseBoard Width=0 Height=0 BytesPerRow=0 AllocSize=0 PixelFormat=BGRA CacheMode=1024`, right after the
+  Astronomy (AegirPoster) gallery snapshots, which finish in 0.3 ms: Astronomy renders nothing, so its image is 0x0.
+- Settings > Wallpaper's current previews: Settings connects to PosterBoard's PRSWallpaperPublisher as "Wallpaper
+  Settings Snapshot Observer" for the lock and home locations, state `none`; no snapshot is published and none is
+  made. Gallery snapshots (101x202, 64x64) work.
+
 **Wallpaper gallery: duetexpertd back (mem32-33).** Settings > Wallpaper > Add New Wallpaper opened empty (mem32).
 PosterBoard gets the gallery (`ATXFaceGalleryConfiguration`) from duetexpertd's `com.apple.proactive.FaceSuggestions.xpc`,
 and duetexpertd was in the DENY list (from HackiOS's). mem33 put the stock job back (`work/test/launchd-wp.plist`):
