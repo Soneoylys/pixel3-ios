@@ -1643,6 +1643,8 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   bluemetal.procs): `_imageForView` returns 375x750 images; the home preview shows icons and widgets on black.
   Open: the wallpaper under them (the ASTC snapshot layer) and the lock preview (still grey).
 - `bluels` takes `%20` for spaces, new `bluecp` copies a file to a space-free path (bluesh splits on spaces).
+- duetexpertd: no remigrate needed. Every test boot since mem33 pushes `work/test/launchd-wp.plist` (stock job back,
+  plus the Bluetooth jobs) into the root, and pushes persist; it runs in mem56. New roots get it from iosroot-tweaks.
 
 **backboardd SIGSEGV in frame_end (mem42, mem45).** blueeagl-gl's frame_end+0xf1c (eagl.c), called from glFlush at
 frame 100: a diagnostic left from the icon work read every byte of each 64-px-wide format-0 IOSurface without
