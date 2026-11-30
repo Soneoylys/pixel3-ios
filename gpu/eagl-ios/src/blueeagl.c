@@ -66,6 +66,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <mach/mach.h>
+#include <mach-o/dyld.h>
+#include <objc/runtime.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -450,6 +452,49 @@ load_gl(void)
 	return library;
 }
 
+/* ---- CoreBrightness: no slider-commit telemetry ------------------------------------------------
+ * CBSliderCommitTelemetry advertises CBSupportsFinalCommit, so Control Centre sends DisplayBrightness
+ * = {Commit, Brightness} when a slider drag ends; the module then reads the container's
+ * DisplayBrightness as a dictionary (objectForKey "NitsPhysical"). CoreBrightness only builds that
+ * dictionary (__DisplayUpdateSlider) on models with synchronous brightness transactions
+ * (MGIsDeviceOneOfType list + DisplaySyncBrightnessTransactions); here it stays the NSNumber that
+ * DisplayCreateWithID stored, and backboardd dies with -[__NSCFNumber objectForKey:] (mem42).
+ * The module is analytics only: -[CBDisplayContaineriOS createAndAddSliderCommitTelemetryModule]
+ * becomes a no-op. CoreBrightness is linked by backboardd, so the class normally exists in this
+ * constructor; otherwise each newly added image is tried until it does. */
+static int brightness_hooked;
+
+static void
+no_slider_telemetry(id self, SEL command)
+{
+	say("brightness: SliderCommitTelemetry module not created\n");
+}
+
+static void
+brightness_hook(void)
+{
+	Class container;
+	Method method;
+
+	if (brightness_hooked || (container = objc_getClass("CBDisplayContaineriOS")) == Nil) {
+		return;
+	}
+	brightness_hooked = 1;
+	method = class_getInstanceMethod(container, sel_registerName("createAndAddSliderCommitTelemetryModule"));
+	if (method == NULL) {
+		say("brightness: no -[CBDisplayContaineriOS createAndAddSliderCommitTelemetryModule]; left alone\n");
+		return;
+	}
+	method_setImplementation(method, (IMP)no_slider_telemetry);
+	say("brightness: slider-commit telemetry off\n");
+}
+
+static void
+brightness_image_added(const struct mach_header *header, intptr_t image_slide)
+{
+	brightness_hook();
+}
+
 __attribute__((constructor)) static void
 blueeagl_init(void)
 {
@@ -465,6 +510,13 @@ blueeagl_init(void)
 		return;                         /* not ours to touch */
 	}
 	say("blueeagl in %s pid %d (%s)\n", name, getpid(), forced ? "BLUEEAGL_FORCE" : "by name");
+	if (window_server) {
+		/* independent of the GL gates below: backboardd crashes without it, GL or not */
+		brightness_hook();
+		if (!brightness_hooked) {
+			_dyld_register_func_for_add_image(brightness_image_added);
+		}
+	}
 	/* the kill switches, before anything else is done */
 	if (env_on("BLUEEAGL_OFF")) {
 		off = "environment BLUEEAGL_OFF";

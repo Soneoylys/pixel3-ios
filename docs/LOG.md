@@ -1626,6 +1626,23 @@ calling process instead of mediaserverd. vtenc `inproc`:
 So: H.264 at 640x480 is a usable recording path today (Camera records in mediaserverd, which runs the encoder
 in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p speed.
 
+**Brightness slider with thermalmonitord (mem36-43, 0260-0262, blueeagl).**
+- thermalmonitord (on since 0245) reads IODisplayParameters.BrightnessMilliNits and sets CoreBrightness's
+  BrightnessWeakCap, which moves it to its nits path. That path needs the panel range from the backlight service:
+  0260 publishes BrightnessMilliNits (level 900 = 400 nits), 0261 backlight-marketing-table (the D22 curve scaled
+  to 400 nits), 0262 backlight-calibration-parameters (lMax/Mid/MinPanel 400/92/2 nits, 16.16). Without them
+  maxPanel was 1 nit and every slider position mapped to ~0 (mem36-41).
+- mem42: the slider drives the panel through intermediate levels (DCS 0x51, 3-100 %, 25 writes). Closing Control
+  Center after a drag killed backboardd: `-[__NSCFNumber objectForKey:]` in CBSliderCommitTelemetry. Control Center
+  sends DisplayBrightness {Commit, Brightness} because that module advertises CBSupportsFinalCommit; its log entry
+  then reads the container's DisplayBrightness as a dictionary (NitsPhysical). CoreBrightness builds that dictionary
+  only on models with synchronous brightness transactions (an MGIsDeviceOneOfType list), so here it is still the
+  CFNumber from DisplayCreateWithID.
+- blueeagl.dylib (already injected into backboardd) now replaces `-[CBDisplayContaineriOS
+  createAndAddSliderCommitTelemetryModule]` with a no-op, before its GL kill switches. The module is analytics only.
+- mem43: hook logged ("slider-commit telemetry off"); drags (100 -> 67 %), Control Center closed
+  after each, 7 rounds: backboardd (pid 52) and SpringBoard (pid 26) never restarted.
+
 **Brightness slider and wallpaper previews (mem33-35, 0259).**
 - Brightness slider: moves on screen, panel stays put. mem34 (backboardd os_log during a scripted drag): CoreBrightness
   takes the slider ("User change: slider value 0.46, nits 130, nits physical 0"; "Unexpected nits type"; "Failed to
