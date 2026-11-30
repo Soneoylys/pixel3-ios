@@ -50,6 +50,9 @@ assert HDR_IPADOS18.size == 0x448
 PAGE = 0x4000		# XNU arm64 page size
 L2_BLOCK = 0x2000000	# start.s maps the kernel with 32 MiB L2 blocks
 
+PRELINK_SEGMENTS = {'__PRELINK_TEXT', '__PRELINK_INFO', '__PRELINK_DATA',
+                    '__PLK_TEXT_EXEC', '__PLK_DATA_CONST'}
+
 LC_SEGMENT_64 = 0x19
 LC_UNIXTHREAD = 0x5
 LC_DYLD_CHAINED_FIXUPS = 0x80000034
@@ -176,7 +179,15 @@ def build(kernel, adt_blob, cmdline, ramdisk=None, *, boot_args='ios16', trust_c
     if dram_base % L2_BLOCK or dram_size % L2_BLOCK:
         sys.exit('ADT dram-base/size must be 32 MiB aligned')
 
-    pieces = [(va, vs, bytes(m.data[fo:fo + fs])) for _, va, vs, fo, fs in segs]
+    pieces = []
+    for name, va, vs, fo, fs in segs:
+        data = bytes(m.data[fo:fo + fs])
+        if boot_args == 'ipados18' and name in PRELINK_SEGMENTS:
+            # The donor preserves its coalesced VM extents. Let the shim
+            # zero-fill unused tails after its last eight-byte copy.
+            end = (len(data.rstrip(b'\0')) + 7) & ~7
+            data = data[:end]
+        pieces.append((va, vs, data))
     tc = None
     if trust_cache is not None:
         # Darwin 24 expects TrustCache below the lowest kernel segment.

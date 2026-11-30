@@ -149,8 +149,11 @@ donor with the CTF-free native kernel and pinned XnuPrelink checkout.
 The candidate selects AppleImage4, AMFI and their declared dependencies
 with the donor's original executable bytes. CI builds a second stock-based
 boot image with the boot trust caches, checks the embedded payload and both
-stock DTBs, and records both boot-image hashes. Signed userland startup
-still needs device validation.
+stock DTBs, and records both boot-image hashes. Both expanded shim images
+must fit the ABL image window observed in [the upstream boot log](LOG.md).
+The shim restores the zero-filled tails of the original prelink segments
+at their full mapped size.
+Signed userland startup still needs device validation.
 The staging script also carries upstream's load-based CPU governor,
 including per-cluster idle accounting, touch and key boost and the optional
 LMh thermal guard.

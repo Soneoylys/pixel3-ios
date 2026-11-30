@@ -283,7 +283,10 @@ jobs:
 
           import adt
           import bootimg
-          from mkpayload import HDR_IPADOS18, PAGE, SEG, build as pack_payload
+          from mkpayload import (
+              HDR_IPADOS18, PAGE, PRELINK_SEGMENTS, SEG, MachO,
+              build as pack_payload, resolve_fixups,
+          )
 
           build = Path(sys.argv[1])
           stock_bytes = (build / "boot.img").read_bytes()
@@ -299,6 +302,11 @@ jobs:
               stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
               shim = stream.decompress(image["kernel"])
               assert stream.eof and shim[56:60] == b"ARM\x64"
+              # The upstream Pixel 3 boot log records these ABL image and DTB addresses.
+              abl_image_room = 0x84500000 - 0x80080000
+              assert len(shim) <= abl_image_room, (
+                  f"{path}: expanded shim is {len(shim)} bytes, ABL image window is {abl_image_room} bytes"
+              )
               assert stream.unused_data == stock["dtb"]
               assert HDR_IPADOS18.unpack_from(payload)[-1].rstrip(b"\0") == sys.argv[2].encode()
               assert payload in shim
@@ -332,10 +340,25 @@ jobs:
               (build / "donor.arm64").read_bytes(), build / "kernel.development.sweet.unstripped.noctf",
               Path("work/boot-prelink"), build / "kernel.prelinked",
           )
-          linked, _ = pack_payload((build / "kernel.prelinked").read_bytes(),
+          linked_kernel = (build / "kernel.prelinked").read_bytes()
+          linked, _ = pack_payload(linked_kernel,
                                    (build / "blueline.adt").read_bytes(), sys.argv[2],
                                    boot_args="ipados18", trust_cache=trust)
           assert check_trust_payload(linked) > count
+          linked_macho = MachO(bytearray(linked_kernel))
+          resolve_fixups(linked_macho)
+          linked_count = HDR_IPADOS18.unpack_from(linked)[2]
+          segments = {part[0]: part[1:] for part in SEG.iter_unpack(
+              linked[HDR_IPADOS18.size:HDR_IPADOS18.size + linked_count * SEG.size]
+          )}
+          trimmed = False
+          for name, va, size, source, backed in linked_macho.segments:
+              if size and name in PRELINK_SEGMENTS:
+                  mapped, offset, copied = segments[va]
+                  assert mapped == size and copied % 8 == 0
+                  assert linked[offset:offset + copied] + bytes(backed - copied) == linked_macho.data[source:source + backed]
+                  trimmed |= copied < backed
+          assert trimmed
           linked_payload = build / "prelinked-payload.bin"
           linked_payload.write_bytes(linked)
           subprocess.run(["p2-shim/build.sh", str(linked_payload), str(build / "boot.img")], check=True)
