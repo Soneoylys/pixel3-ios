@@ -12,6 +12,7 @@ from pathlib import Path
 XNU = '43a90889846e00bfb5cf1d255cdc0a701a1e05a4'
 SWEET = '4c7cc91ea672b3ec539ad1d45f5c96784aa43f25'
 HFS = '0d90b5c1924ce74cf865ff3e92f94c0cc98cd1bc'
+PRELINK = 'f876e3ee62e18fc06653dd75ed7dafcfb3950ac0'
 REPO = Path(__file__).resolve().parents[1]
 ARM = 'osfmk/arm64'
 BOARD = 'pexpert/pexpert/arm64'
@@ -762,7 +763,18 @@ def stage_haptics(tree):
          '\t\tblueline_haptic_start();\n\t}\n')
 
 
-def stage(tree, sweet, hfs=None, target_header=None):
+def stage_prelink(tree, prelink):
+    require_pin(prelink, PRELINK)
+    patches = prelink / 'patches'
+    for name in ('xnu-10063.141.1-sparse-index.patch', 'xnu-10063.141.1-security-init.patch'):
+        result = git(tree, 'apply', '--whitespace=nowarn', '-',
+                     input=(patches / name).read_text(encoding='utf-8').encode('utf-8'),
+                     capture_output=True)
+        if result.returncode:
+            raise ValueError(f'{name}: {result.stderr.decode()}')
+
+
+def stage(tree, sweet, hfs=None, target_header=None, prelink=None):
     require_pin(tree, XNU)
     require_pin(sweet, SWEET)
     source = sweet / 'xnu' / 'patches'
@@ -864,6 +876,8 @@ def stage(tree, sweet, hfs=None, target_header=None):
     stage_cpu_idle(tree)
     stage_speaker(tree)
     stage_haptics(tree)
+    if prelink:
+        stage_prelink(tree, prelink)
     git(tree, 'diff', '--check', check=True)
 
 
@@ -873,11 +887,12 @@ def main():
     parser.add_argument('ios_sweet', type=Path)
     parser.add_argument('--hfs', type=Path)
     parser.add_argument('--target-conditionals', type=Path, help='macOS SDK TargetConditionals.h for HFS')
+    parser.add_argument('--prelink', type=Path, help='pinned XnuPrelink component checkout')
     args = parser.parse_args()
     if bool(args.hfs) != bool(args.target_conditionals):
         parser.error('--hfs and --target-conditionals must be supplied together')
     try:
-        stage(args.xnu.resolve(), args.ios_sweet.resolve(), args.hfs, args.target_conditionals)
+        stage(args.xnu.resolve(), args.ios_sweet.resolve(), args.hfs, args.target_conditionals, args.prelink)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f'{exc}\n')
 
