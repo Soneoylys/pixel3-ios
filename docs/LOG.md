@@ -1626,6 +1626,11 @@ calling process instead of mediaserverd. vtenc `inproc`:
 So: H.264 at 640x480 is a usable recording path today (Camera records in mediaserverd, which runs the encoder
 in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p speed.
 
+**backboardd SIGSEGV in frame_end (mem42, mem45).** blueeagl-gl's frame_end+0xf1c (eagl.c), called from glFlush at
+frame 100: a diagnostic left from the icon work read every byte of each 64-px-wide format-0 IOSurface without
+`IOSurfaceLock` at frames 100/300/600; a surface whose pages were not mapped faulted. Removed. mem45 ran past frame
+620 with backboardd at pid 52 throughout.
+
 **Brightness slider with thermalmonitord (mem36-43, 0260-0262, blueeagl).**
 - thermalmonitord (on since 0245) reads IODisplayParameters.BrightnessMilliNits and sets CoreBrightness's
   BrightnessWeakCap, which moves it to its nits path. That path needs the panel range from the backlight service:

@@ -1716,23 +1716,6 @@ frame_end(struct eagl *e, bool finished)
 		    e->upload_bytes >> 10, copied, copied == 1 ? "" : "s", in_place, after - e->began, e->flushing, waited - before,
 		    after - waited, e->attaching);
 	}
-	if (e->frames == 100 || e->frames == 300 || e->frames == 600) {
-		/* the icons' surfaces ('' format): does their memory ever get anything, as seen here? */
-		for (unsigned i = 0, n = 0; i < e->image_count && n < 6; i++) {
-			IOSurfaceRef surface = e->images[i].surface;
-			if (IOSurfaceGetPixelFormat(surface) != 0 || IOSurfaceGetWidth(surface) < 64)
-				continue;
-			n++;
-			const uint8_t *b = IOSurfaceGetBaseAddress(surface);
-			size_t size = IOSurfaceGetAllocSize(surface), set = 0;
-			for (size_t at = 0; b != NULL && at < size; at++)
-				set += b[at] != 0;
-			say("gl-at: frame %u: format-0 surface %u (%zu x %zu, texture %u, seed %u now, %u at fill, %s): %zu of %zu bytes not zero\n",
-			    e->frames, IOSurfaceGetID(surface), IOSurfaceGetWidth(surface), IOSurfaceGetHeight(surface),
-			    e->images[i].texture, IOSurfaceGetSeed(surface), e->images[i].seed,
-			    e->images[i].shared ? "shared" : e->images[i].target ? "target" : "copy", set, size);
-		}
-	}
 	if (e->frames == 30 || e->frames % 200 == 0) {
 		summary(e);
 	}
