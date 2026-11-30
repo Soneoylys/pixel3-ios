@@ -1,0 +1,54 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] blueline: backlight-marketing-table on AppleARMBacklight
+
+With thermalmonitord running (0245), CoreBrightness takes its nits path:
+BrightnessWeakCap is set, and each slider position becomes nits through
+the panel range. That range comes from backlight-marketing-table (slider %
+-> nits, 101 x 16.16) on the backlight-control service; without it the
+panel is 0..1 nit (debug: "maxPanel=1.000000 ... L_device=0"), the
+driver gets brightness ~0 and the screen sits at bluebl_min whatever the
+slider says (mem36-40). With thermalmonitord off it used the older
+integer path, which is why the slider worked there (mem35, mem39).
+Publish the stock D22 table's curve scaled to this panel's 400 nits.
+
+--- a/iokit/Kernel/arm/BlueBacklight.cpp
++++ b/iokit/Kernel/arm/BlueBacklight.cpp
+@@ -530,6 +530,30 @@
+ 	}
+ }
+ 
++/*
++ * 0261: slider position (0..100 %) -> nits, 16.16 fixed point: the stock
++ * D22 backlight-marketing-table's curve (2.0 .. 674 nits) scaled to this
++ * panel's 400. CoreBrightness reads it from the backlight-control service;
++ * without it its panel range is 0..1 nit (debug log "maxPanel=1.000000
++ * L_device=0"), and once thermalmonitord sets BrightnessWeakCap every
++ * brightness comes out at the floor (mem40).
++ */
++static const uint32_t kBlMarketingTable[101] = {
++	0x12fd8, 0x19fd0, 0x21a43, 0x29fa6, 0x330e3, 0x3ce95, 0x4797e, 0x53262,
++	0x5f9db, 0x6d0ad, 0x7b772, 0x8af14, 0x9b82f, 0xad385, 0xc018a, 0xd42b4,
++	0xe9778, 0x100021, 0x117d4e, 0x130f24, 0x14b617, 0x167229, 0x18430b, 0x1a28bd,
++	0x1c2319, 0x1e321d, 0x20557d, 0x228c29, 0x24d4c2, 0x272dea, 0x29966a, 0x2c0ce5,
++	0x2e9022, 0x311eeb, 0x33b8a5, 0x365c3e, 0x3908a7, 0x3bbd44, 0x3e7906, 0x4137f7,
++	0x43f407, 0x46a683, 0x4948e5, 0x4bd4cb, 0x4e43ad, 0x5094ef, 0x52d30c, 0x550a2d,
++	0x574603, 0x5992b6, 0x5bfbf9, 0x5e8b36, 0x613eea, 0x64136f, 0x6704aa, 0x6a0ea8,
++	0x6d2d77, 0x705d98, 0x739f31, 0x76f415, 0x7a5e3f, 0x7ddfce, 0x817a95, 0x85308d,
++	0x890315, 0x8cf2c9, 0x91001c, 0x952bf9, 0x997686, 0x9de0d3, 0xa26b7d, 0xa717b9,
++	0xabe69a, 0xb0d9c9, 0xb5f231, 0xbb3109, 0xc097d4, 0xc627cc, 0xcbe275, 0xd1c92d,
++	0xd7dd77, 0xde20db, 0xe4948e, 0xeb3a3d, 0xf21408, 0xf9234d, 0x1006a2c, 0x107ea52,
++	0x10fa56a, 0x1179dbb, 0x11fd5b4, 0x1299841, 0x133a987, 0x13e0c81, 0x148c3a0, 0x153d1b2,
++	0x15f39dc, 0x16afe65, 0x1772273, 0x183a87a, 0x1900000,
++};
++
+ static void
+ bl_publish_service(void)
+ {
+@@ -539,6 +563,7 @@
+ 	if (bl != NULL && bl->init() && bl->attach(fb)) {
+ 		bl->setName("backlight");
+ 		bl->setProperty("backlight-control", true);
++		bl->setProperty("backlight-marketing-table", (void *)kBlMarketingTable, sizeof(kBlMarketingTable));
+ 		gBlService = bl;
+ 		bl_publish_value(gBlSent != 0 ? gBlSent : gBlMax);
+ 		bl->registerService();

@@ -1,0 +1,95 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] blueline: publish BrightnessMilliNits on AppleARMBacklight
+
+thermalmonitord (on since 0245) looks up the backlight-control service and
+reads IODisplayParameters { brightness, BrightnessMilliNits }. Only
+brightness was there: it logged "Failed to find nit params", its backlight
+cap came out at 0 nits, and CoreBrightness stopped sending brightness
+levels (Control Center slider inert; mem33-36; fine with thermalmonitord
+off, mem35). Publish BrightnessMilliNits { min, max, value } in millinits,
+level 900 = 400 nits, updated with each write as brightness is.
+
+--- a/iokit/Kernel/arm/BlueBacklight.cpp
++++ b/iokit/Kernel/arm/BlueBacklight.cpp
+@@ -411,29 +411,58 @@
+ 
+ OSDefineMetaClassAndStructors(AppleARMBacklight, IOService);
+ 
++static uint64_t
++bl_millinits(uint32_t level)
++{
++	return (uint64_t)level * BL_NITS_AT_MAX * 1000 / BL_PANEL_MAX;
++}
++
++/* An IODisplayParameters entry: { min, max, value }. */
++static OSDictionary *
++bl_param_dict(uint64_t min, uint64_t max, uint64_t value)
++{
++	OSDictionary *d = OSDictionary::withCapacity(3);
++	OSNumber *mn = OSNumber::withNumber((unsigned long long)min, 32);
++	OSNumber *mx = OSNumber::withNumber((unsigned long long)max, 32);
++	OSNumber *val = OSNumber::withNumber((unsigned long long)value, 32);
++	if (d != NULL && mn != NULL && mx != NULL && val != NULL) {
++		d->setObject("min", mn);
++		d->setObject("max", mx);
++		d->setObject("value", val);
++	} else {
++		OSSafeReleaseNULL(d);
++	}
++	OSSafeReleaseNULL(mn);
++	OSSafeReleaseNULL(mx);
++	OSSafeReleaseNULL(val);
++	return d;
++}
++
+ static void
+ bl_publish_value(uint32_t level)
+ {
+ 	if (gBlService == NULL) {
+ 		return;
+ 	}
+-	OSDictionary *params = OSDictionary::withCapacity(1);
+-	OSDictionary *bright = OSDictionary::withCapacity(3);
+-	OSNumber *mn = OSNumber::withNumber(0ULL, 32);
+-	OSNumber *mx = OSNumber::withNumber((unsigned long long)BL_FRACTION_ONE, 32);
+-	OSNumber *val = OSNumber::withNumber((unsigned long long)level * BL_FRACTION_ONE / gBlMax, 32);
+-	if (params != NULL && bright != NULL && mn != NULL && mx != NULL && val != NULL) {
+-		bright->setObject("min", mn);
+-		bright->setObject("max", mx);
+-		bright->setObject("value", val);
++	OSDictionary *params = OSDictionary::withCapacity(2);
++	OSDictionary *bright = bl_param_dict(0, BL_FRACTION_ONE, (uint64_t)level * BL_FRACTION_ONE / gBlMax);
++	/*
++	 * 0260: thermalmonitord reads IODisplayParameters' brightness ("slider
++	 * params") and BrightnessMilliNits ("nit params") from the
++	 * backlight-control service. Without the second it logs "Failed to find
++	 * nit params" and its backlight cap comes out at 0 nits: CoreBrightness
++	 * then sends only DisplayBrightness dicts and the slider does nothing
++	 * (mem33-36). Levels are linear in nits, 900 = 400 nits.
++	 */
++	OSDictionary *nits = bl_param_dict(bl_millinits(gBlMin), bl_millinits(gBlMax), bl_millinits(level));
++	if (params != NULL && bright != NULL && nits != NULL) {
+ 		params->setObject("brightness", bright);
++		params->setObject("BrightnessMilliNits", nits);
+ 		gBlService->setProperty("IODisplayParameters", params);
+ 	}
+ 	OSSafeReleaseNULL(params);
+ 	OSSafeReleaseNULL(bright);
+-	OSSafeReleaseNULL(mn);
+-	OSSafeReleaseNULL(mx);
+-	OSSafeReleaseNULL(val);
++	OSSafeReleaseNULL(nits);
+ }
+ 
+ IOReturn
+@@ -513,8 +542,8 @@
+ 		gBlService = bl;
+ 		bl_publish_value(gBlSent != 0 ? gBlSent : gBlMax);
+ 		bl->registerService();
+-		IOLog("BLUE BL: AppleARMBacklight published (backlight-control, IODisplayParameters brightness 0..%u)\n",
+-		    BL_FRACTION_ONE);
++		IOLog("BLUE BL: AppleARMBacklight published (backlight-control, IODisplayParameters brightness 0..%u,"
++		    " BrightnessMilliNits %llu..%llu)\n", BL_FRACTION_ONE, bl_millinits(gBlMin), bl_millinits(gBlMax));
+ 	} else {
+ 		IOLog("BLUE BL: AppleARMBacklight not published\n");
+ 		OSSafeReleaseNULL(bl);

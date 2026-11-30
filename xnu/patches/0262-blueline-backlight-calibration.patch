@@ -1,0 +1,62 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] blueline: backlight-calibration-parameters on AppleARMBacklight
+
+CoreBrightness (DisplayCreateWithID) reads its panel range from the
+backlight service's backlight-calibration-parameters dictionary: lMax/
+lMid/lMinPanel, lMax/lMid/lMinProduct, current-for-max/mid-backlight and
+hardware-max-current-limit, each divided by 65536 (16.16, as the ADT's
+LmaxProduct). Without it maxPanel is 1 nit and, on its nits path (taken
+once thermalmonitord sets BrightnessWeakCap), every brightness maps to ~0
+(mem36-41). Publish 400 / 92 / 2 nits; the LCD currents get plausible
+values (an OLED has no backlight current).
+
+--- a/iokit/Kernel/arm/BlueBacklight.cpp
++++ b/iokit/Kernel/arm/BlueBacklight.cpp
+@@ -554,7 +554,39 @@
+ 	0x15f39dc, 0x16afe65, 0x1772273, 0x183a87a, 0x1900000,
+ };
+ 
++/*
++ * 0262: CoreBrightness takes its panel range (maxPanel, the debug log's
++ * "Lmax_panel=") from backlight-calibration-parameters on the service, each
++ * a number in 16.16 nits or mA as the D22 ADT's LmaxProduct (0x2a20741 =
++ * 674 nits). Without it maxPanel is 1 nit. This panel: 400 nits at level
++ * 900, the stock mid point (155 of 674) scaled, 2 nits at the bottom. The
++ * currents are an LCD backlight's; an OLED has none, plausible values only.
++ */
+ static void
++bl_publish_calibration(IOService *bl)
++{
++	static const struct { const char *key; uint32_t fixed; } kCal[] = {
++		{ "lMaxPanel", 400u << 16 }, { "lMidPanel", 92u << 16 }, { "lMinPanel", 2u << 16 },
++		{ "lMaxProduct", 400u << 16 }, { "lMidProduct", 92u << 16 }, { "lMinProduct", 2u << 16 },
++		{ "current-for-max-backlight", 20u << 16 }, { "current-for-mid-backlight", 7u << 16 },
++		{ "hardware-max-current-limit", 25u << 16 },
++	};
++	OSDictionary *d = OSDictionary::withCapacity(sizeof(kCal) / sizeof(kCal[0]));
++	if (d == NULL) {
++		return;
++	}
++	for (size_t i = 0; i < sizeof(kCal) / sizeof(kCal[0]); i++) {
++		OSNumber *n = OSNumber::withNumber((unsigned long long)kCal[i].fixed, 32);
++		if (n != NULL) {
++			d->setObject(kCal[i].key, n);
++			n->release();
++		}
++	}
++	bl->setProperty("backlight-calibration-parameters", d);
++	d->release();
++}
++
++static void
+ bl_publish_service(void)
+ {
+ 	IOService *fb = gBlFb;
+@@ -564,6 +596,7 @@
+ 		bl->setName("backlight");
+ 		bl->setProperty("backlight-control", true);
+ 		bl->setProperty("backlight-marketing-table", (void *)kBlMarketingTable, sizeof(kBlMarketingTable));
++		bl_publish_calibration(bl);
+ 		gBlService = bl;
+ 		bl_publish_value(gBlSent != 0 ? gBlSent : gBlMax);
+ 		bl->registerService();

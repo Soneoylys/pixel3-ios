@@ -1626,6 +1626,46 @@ calling process instead of mediaserverd. vtenc `inproc`:
 So: H.264 at 640x480 is a usable recording path today (Camera records in mediaserverd, which runs the encoder
 in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p speed.
 
+**Brightness slider with thermalmonitord (mem36-43, 0260-0262, blueeagl).**
+- thermalmonitord (on since 0245) reads IODisplayParameters.BrightnessMilliNits and sets CoreBrightness's
+  BrightnessWeakCap, which moves it to its nits path. That path needs the panel range from the backlight service:
+  0260 publishes BrightnessMilliNits (level 900 = 400 nits), 0261 backlight-marketing-table (the D22 curve scaled
+  to 400 nits), 0262 backlight-calibration-parameters (lMax/Mid/MinPanel 400/92/2 nits, 16.16). Without them
+  maxPanel was 1 nit and every slider position mapped to ~0 (mem36-41).
+- mem42: the slider drives the panel through intermediate levels (DCS 0x51, 3-100 %, 25 writes). Closing Control
+  Center after a drag killed backboardd: `-[__NSCFNumber objectForKey:]` in CBSliderCommitTelemetry. Control Center
+  sends DisplayBrightness {Commit, Brightness} because that module advertises CBSupportsFinalCommit; its log entry
+  then reads the container's DisplayBrightness as a dictionary (NitsPhysical). CoreBrightness builds that dictionary
+  only on models with synchronous brightness transactions (an MGIsDeviceOneOfType list), so here it is still the
+  CFNumber from DisplayCreateWithID.
+- blueeagl.dylib (already injected into backboardd) now replaces `-[CBDisplayContaineriOS
+  createAndAddSliderCommitTelemetryModule]` with a no-op, before its GL kill switches. The module is analytics only.
+- mem43: hook logged ("slider-commit telemetry off"); drags (100 -> 67 %), Control Center closed
+  after each, 7 rounds: backboardd (pid 52) and SpringBoard (pid 26) never restarted.
+
+**Brightness slider and wallpaper previews (mem33-35, 0259).**
+- Brightness slider: moves on screen, panel stays put. mem34 (backboardd os_log during a scripted drag): CoreBrightness
+  takes the slider ("User change: slider value 0.46, nits 130, nits physical 0"; "Unexpected nits type"; "Failed to
+  obtain ALS Curve info"), but AppleARMBacklight gets no `brightness` request; the only one in the boot was 1/65536
+  at start (3% floor). mem35, the same boot without thermalmonitord's job (`work/test/launchd-wp-notherm.plist`):
+  the drag sends `brightness` 30413, 31269, 32126 ... and DCS 0x51 follows (level 418, 46%). thermalmonitord (on
+  by default since 0245) blocks it; its os_log about the backlight is next.
+- 0259: SweetSurface prints the creation properties of refused surfaces. PosterBoard's refused ones (mem35):
+  `Name=BaseBoard Width=0 Height=0 BytesPerRow=0 AllocSize=0 PixelFormat=BGRA CacheMode=1024`, right after the
+  Astronomy (AegirPoster) gallery snapshots, which finish in 0.3 ms: Astronomy renders nothing, so its image is 0x0.
+- Settings > Wallpaper's current previews: Settings connects to PosterBoard's PRSWallpaperPublisher as "Wallpaper
+  Settings Snapshot Observer" for the lock and home locations, state `none`; no snapshot is published and none is
+  made. Gallery snapshots (101x202, 64x64) work.
+
+**Wallpaper gallery: duetexpertd back (mem32-33).** Settings > Wallpaper > Add New Wallpaper opened empty (mem32).
+PosterBoard gets the gallery (`ATXFaceGalleryConfiguration`) from duetexpertd's `com.apple.proactive.FaceSuggestions.xpc`,
+and duetexpertd was in the DENY list (from HackiOS's). mem33 put the stock job back (`work/test/launchd-wp.plist`):
+the gallery fills (Photos, Photo Shuffle, Emoji, Weather, Astronomy, Featured, Collections;
+[screenshot](screenshots/2026-11-30-wallpaper-gallery.png)). duetexpertd started once, no restarts, not in the
+CPU top list. Removed from DENY in `tools/iosroot-tweaks.py` (launchd-build.py uses the same list); the installed
+image keeps the old launchd.plist until the next root build or remigrate. Still wrong: Astronomy tiles draw blank;
+the current-wallpaper previews in Settings are grey.
+
 **Bluetooth: Settings shows it on; RX through the interrupt (0258, mem23-27).**
 - No Bluetooth row in Settings: MobileGestalt computed `bluetooth` false (`bluetooth-le` true). Answered true in
   the cache's CacheExtra, as for the camera tags (cam50): new `tools/mgcache.py` sets answers by key name, new
@@ -1645,6 +1685,16 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
 - mem28 (Settings > Bluetooth open): classic discovery runs: Write Scan Enable 3 (discoverable), 30 Inquiry
   commands, 28 Inquiry Complete (status 0), no inquiry results (no discoverable classic device nearby). Pairing
   needs a device in pairing mode.
+- mem30: `btup --probe` (no bluetoothd, Bluetooth launchd jobs off): Remote Name Request to nearby paired
+  devices returned their names (a Mac in 0.5 s, a phone in 2.3 s; devices away or in their case: Page Timeout), so
+  BR/EDR paging works. Inquiry: nothing until the Mac's Bluetooth pane was open (discoverable), then one result at
+  -54 dBm, the Mac. The empty list before meant nothing nearby was discoverable.
+- mem31: Settings > Bluetooth lists the Mac under DEVICES (10 inquiry results in the scan).
+- Pairing with the Mac (mem31, from the phone's Settings): after a reboot (mem32) Settings shows the Mac under MY
+  DEVICES ("Not Connected", the normal idle state), and the Mac lists the phone (vendor 0x004C, "16.7.0", the NVM
+  BD_ADDR). btup.log has the Mac's two Connection Requests and three phone-side Connection Completes with status 0x0b
+  (Connection Already Exists); the pairing exchange itself was past the log's 2000-packet cap. btup now always logs
+  connection, pairing and SSP events, link control/policy commands and their status, and L2CAP signalling/SMP.
 
 **Bluetooth: bluetoothd on the WCN3990 (0257, `btup --bridge`, mem21-22).** Ported from ios-redfin (MIT): the
 kernel control com.apple.uart.bluetooth + /dev/cu.bluetooth piped to /dev/btbridge, bluetooth/marconi-bt nubs and an
