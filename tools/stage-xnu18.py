@@ -619,6 +619,31 @@ def stage_cpu_scaling(tree):
          additions(hunks[hid][0]) + '\tif (gSweetButtons')
 
 
+def stage_speaker(tree):
+    board = REPO / 'xnu' / 'patches'
+    files = 'bsd/conf/files'
+    audio = 'bsd/dev/blueline_audio.c'
+    touch = 'bsd/dev/blueline_touch.c'
+    ufs = 'bsd/dev/sweet_ufs.c'
+    hunks = apply(tree, board, '0185', {files: (0,), ufs: (0,)})
+    startup = '\tblueline_wifi_probe();\n'
+    edit(tree, ufs, startup, additions(hunks[ufs][0]) + startup)
+    registration = additions(hunks[files][0])
+    apply(tree, board, '0186')
+    hunks = apply(tree, board, '0187', {files: (0,), touch: (2,)})
+    edit(tree, files, ufs, registration + additions(hunks[files][0]) + ufs)
+    # Use the same bus instance for the gauge and the speaker amps.
+    comment, bus = hunks[touch][0].split('\n  */\n', 1)
+    edit(tree, touch, ' * EINVAL. Thread context; one caller at a time per bus.\n',
+         additions(comment))
+    edit(tree, touch, '#define BBI2C_MAX_BUSES\t2\n', additions(bus))
+    for number in ('0190', '0191'):
+        apply(tree, board, number)
+    for number in ('0213', '0248'):
+        apply(tree, board, number, only=audio)
+    edit(tree, audio, '#include <vm/vm_kern.h>\n', '#include <vm/vm_kern_xnu.h>\n')
+
+
 def stage(tree, sweet, hfs=None, target_header=None):
     require_pin(tree, XNU)
     require_pin(sweet, SWEET)
@@ -715,6 +740,7 @@ def stage(tree, sweet, hfs=None, target_header=None):
     stage_power_sensors(tree)
     stage_wifi(tree)
     stage_cpu_scaling(tree)
+    stage_speaker(tree)
     git(tree, 'diff', '--check', check=True)
 
 

@@ -114,6 +114,14 @@ with `--wlan-fw DIR` when generating the donor ADT. The upstream radio
 arguments are `bluewifi=6 bluewifi_step=4 bluewifi_watch=0`. The firmware
 path and iPadOS 18 Settings integration are pending device verification.
 
+Speaker playback uses the upstream RedwoodAudio HAL and
+`/dev/redwood-audio`. The kernel stages the ADSP firmware, GLINK/APR transport,
+QUAT TDM and both CS35L36 amps. It retains the upstream idle wakeup reduction
+and the relocated DSP audio buffer. To prepare this path for device validation,
+pass the Pixel vendor firmware directory with `--adsp-fw DIR` to the donor ADT
+tool, install the CI-built `RedwoodAudio.driver` into
+`/System/Library/Audio/Plug-Ins/HAL` on the root image, and use `bluesnd=4`.
+
 The Adreno staging path carries the iOS 16 GMU, RPMh, SMMU, GPU memory
 and submission code through the DPU display path. It includes SwapWait
 completion tracking, the upstream fence-driven flip thread, IOSurface

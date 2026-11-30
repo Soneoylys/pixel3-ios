@@ -16,6 +16,25 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
 
 jobs:
+  speaker-hal:
+    name: Build the RedwoodAudio HAL
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the arm64 speaker bundle
+        run: |
+          audio/redwood-hal/build.sh
+          bundle=audio/redwood-hal/out/RedwoodAudio.driver
+          test "$(lipo -archs "$bundle/RedwoodAudio")" = arm64
+          test "$(plutil -extract CFBundleExecutable raw "$bundle/Info.plist")" = RedwoodAudio
+          tar -C "$(dirname "$bundle")" -czf "$RUNNER_TEMP/RedwoodAudio.driver.tar.gz" "$(basename "$bundle")"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blueline-ipados18-speaker-hal
+          path: ${{ runner.temp }}/RedwoodAudio.driver.tar.gz
+          if-no-files-found: error
+
   shim:
     runs-on: macos-15
     timeout-minutes: 25

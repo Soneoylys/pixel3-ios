@@ -111,7 +111,7 @@ def prepare_root_images(path, output, ipsw_tool):
     return created
 
 
-def pixel_adt(path, cpus, *, gmu=None, sqe=None, zap=None, wlan=None):
+def pixel_adt(path, cpus, *, gmu=None, sqe=None, zap=None, wlan=None, adsp=None):
     donor, _ = adt.parse(adt.load(path))
     if donor.get('model') != adt.strs(MODEL) or donor.get('target-sub-type') != adt.strs(BOARD):
         raise ValueError(f'expected the {MODEL} ({BOARD}) donor device tree')
@@ -119,7 +119,8 @@ def pixel_adt(path, cpus, *, gmu=None, sqe=None, zap=None, wlan=None):
     if donor_product is None or donor_product.get('app-macho-architecture') != adt.strs('arm64'):
         raise ValueError('expected a plain arm64 donor product')
 
-    root = mkadt.build(cpus=cpus, ufs=True, gpu_fw=gmu, sqe_fw=sqe, zap_fw=zap, wlan_fw=wlan)
+    root = mkadt.build(cpus=cpus, ufs=True, gpu_fw=gmu, sqe_fw=sqe, zap_fw=zap,
+                       wlan_fw=wlan, adsp_fw=adsp)
     for key in ('model', 'target-type', 'target-sub-type', 'manufacturer'):
         value = donor.get(key)
         if value is None:
@@ -180,6 +181,8 @@ def main():
                       help='ZAP firmware as in tools/mkadt.py (default auto)')
     tree.add_argument('--wlan-fw', metavar='DIR',
                       help='wlanmdsp.mbn and bdwlan-blueline.bin from Pixel vendor firmware')
+    tree.add_argument('--adsp-fw', metavar='DIR',
+                      help='adsp.mdt and adsp.bNN from Pixel vendor firmware')
     args = parser.parse_args()
 
     try:
@@ -202,7 +205,9 @@ def main():
             elif args.gpu_sqe != 'auto' or args.gpu_zap != 'auto':
                 parser.error('--gpu-sqe and --gpu-zap require --gpu-fw')
             wlan = mkadt.wlan_firmware(args.wlan_fw) if args.wlan_fw else None
-            data = adt.serialize(pixel_adt(args.donor_tree, args.cpus, gmu=gmu, sqe=sqe, zap=zap, wlan=wlan))
+            adsp = mkadt.adsp_firmware(args.adsp_fw) if args.adsp_fw else None
+            data = adt.serialize(pixel_adt(args.donor_tree, args.cpus, gmu=gmu, sqe=sqe, zap=zap,
+                                           wlan=wlan, adsp=adsp))
             with args.output.open('xb') as output:
                 output.write(data)
     except (OSError, ValueError, KeyError, BadZipFile, struct.error, subprocess.CalledProcessError) as exc:
