@@ -715,8 +715,56 @@ def stage_cpu_idle(tree):
          additions(hunks[init][0]) + '\tcpu_idle_exit(TRUE);')
     anchor = '/*\n *\tRoutine:\tcpu_idle\n'
     edit(tree, cpu, anchor, additions(hunks[cpu][0]) + anchor)
-    # The one-core bring-up profile leaves CPU suspend and its hardware probes off.
+
+    # Stage the panel-to-RPMh vote path before the OS-initiated idle mode.
+    files = 'bsd/conf/files'
+    framebuffer = 'iokit/Kernel/arm/SweetFramebuffer.cpp'
+    hunks = apply(tree, board, '0211', {files: (0,), framebuffer: (0,)})
+    edit(tree, files, ufs, additions(hunks[files][0]) + ufs)
+    anchor = 'extern "C" int blue_dpu_scanout(void);\n'
+    edit(tree, framebuffer, anchor, anchor + additions(hunks[framebuffer][0]))
+    hunks = apply(tree, board, '0212', {ufs: (0,)})
+    # 0148 introduced the in-flight SCSI counter alongside a watchdog.
+    # Carry the same inc/dec wrapper for the sleep gate without the watchdog.
+    anchor = 'static int\nufs_scsi(const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write)\n'
+    edit(tree, ufs, '/*\n * One SCSI command in slot 0,',
+         'static uint32_t _Atomic ufs_busy;\n\n' + additions(hunks[ufs][0]) +
+         'static int ufs_scsi_cmd(const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write);\n\n' +
+         anchor + '{\n' +
+         '\tos_atomic_inc(&ufs_busy, seq_cst);\n'
+         '\tint error = ufs_scsi_cmd(cdb, cdb_len, len, write);\n'
+         '\tos_atomic_dec(&ufs_busy, seq_cst);\n'
+         '\treturn error;\n}\n\n'
+         '/*\n * One SCSI command in slot 0,')
+    edit(tree, ufs, 'static int\nufs_scsi(const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write)\n'
+         '{\n\tstruct utrd', 'static int\nufs_scsi_cmd(const uint8_t *cdb, unsigned cdb_len, uint32_t len, bool write)\n'
+         '{\n\tstruct utrd')
+
     driver = f'{ARM}/blueline_idle.c'
+    # Darwin 24 represents the saved kernel state address as a pointer.
+    edit(tree, driver,
+         '\tif (lo == 0 || th->machine.kstackptr < lo || th->machine.kstackptr >= hi) {\n',
+         '\tvm_offset_t saved = (vm_offset_t)th->machine.kstackptr;\n'
+         '\tif (lo == 0 || saved < lo || saved > hi - sizeof(struct thread_kernel_state)) {\n')
+    # Leave the firmware in platform-coordinated mode when the RSC is unavailable.
+    edit(tree, driver,
+         '\t\tint64_t rc = f < 0 ? f : psci_call(PSCI_SET_SUSPEND_MODE, 1, 0, 0);\n'
+         '\t\tbi.rsc = ml_io_map(RSC_DRV2_PA, 0x4000);\n',
+         '\t\tbi.rsc = ml_io_map(RSC_DRV2_PA, 0x4000);\n'
+         '\t\tint64_t rc = (f < 0 || bi.rsc == 0) ? -1 : psci_call(PSCI_SET_SUSPEND_MODE, 1, 0, 0);\n')
+    edit(tree, driver,
+         '\t\tprintf(TAG "OS-initiated mode: SET_SUSPEND_MODE features %lld, set: %lld; %u cores; RSC CONTROL TCS was %#x %#x\\n",\n'
+         '\t\t    f, rc, bi.ncpus, *(volatile uint32_t *)(bi.rsc + RSC_CTL_TCS_DATA_HI),\n'
+         '\t\t    *(volatile uint32_t *)(bi.rsc + RSC_CTL_TCS_DATA_LO));\n',
+         '\t\tprintf(TAG "OS-initiated mode: SET_SUSPEND_MODE features %lld, set: %lld; %u cores\\n",\n'
+         '\t\t    f, rc, bi.ncpus);\n'
+         '\t\tif (bi.rsc != 0) {\n'
+         '\t\t\tprintf(TAG "RSC CONTROL TCS was %#x %#x\\n",\n'
+         '\t\t\t    *(volatile uint32_t *)(bi.rsc + RSC_CTL_TCS_DATA_HI),\n'
+         '\t\t\t    *(volatile uint32_t *)(bi.rsc + RSC_CTL_TCS_DATA_LO));\n'
+         '\t\t}\n')
+
+    # The one-core bring-up profile leaves CPU suspend and its hardware probes off.
     disabled = ('\tif (mode <= 0) {\n'
                 '\t\tprintf(TAG "off (bluecpu_idle=1 to power idle cores down)\\n");\n'
                 '\t\treturn;\n\t}\n')

@@ -173,8 +173,13 @@ the TLBs across cores. The one-core boot profile leaves the option disabled.
 Upstream patch 0210 adds optional PSCI CPU suspend and the broadcast timer
 that wakes a core for its next deadline. `bluecpu_idle=1` selects core
 suspend and `bluecpu_idle=2` also permits platform-coordinated cluster
-suspend. The stock boot profile leaves both modes off pending device
-validation. [Kernel build with CPU suspend](https://github.com/Soneoylys/pixel3-ios/actions/runs/46334960860/job/141573054810)
+suspend. Patches 0211 and 0212 carry the panel sleep/wake votes and
+`bluecpu_idle=3` OS-initiated cluster mode. The optional
+`bluecpu_idle_ss` sleep votes arm only while the panel sleeps, and
+cluster entry skips an active UFS command while the votes are armed.
+`bluetimers=1` enables the upstream timer census. The stock boot profile
+leaves these power experiments off pending device validation.
+[Kernel build with basic CPU suspend](https://github.com/Soneoylys/pixel3-ios/actions/runs/46334960860/job/141573054810)
 
 The staging script also carries the iOS 16 IOSurface and framebuffer
 services, throttled CPU presentation, and the fitted panel path from patches
