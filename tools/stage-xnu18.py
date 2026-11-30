@@ -594,6 +594,79 @@ def stage_display_swap_abi(tree):
          '\t\t}\n')
 
 
+def stage_surface_abi(tree):
+    board = REPO / 'xnu' / 'patches'
+    surface = 'iokit/Kernel/arm/SweetSurface.cpp'
+    # 22H390 retains traps 0/1 for use counts and sends 4 then 5 on release.
+    for number in ('0182', '0252'):
+        apply(tree, board, number)
+
+    # Keep upstream's plane-spacing fix with the row calculation used here.
+    hunks = apply(tree, board, '0994', {surface: (0,)})
+    anchor = '/* Geometry from the creation properties (IOSurface.h keys). */'
+    edit(tree, surface, anchor, additions(hunks[surface][0]) + anchor)
+    edit(tree, surface,
+         '\t\t\tp->offset = sweet_dict_u32(pd, "IOSurfacePlaneOffset", (uint32_t)next);\n'
+         '\t\t\tp->size = sweet_dict_u32(pd, "IOSurfacePlaneSize",\n'
+         '\t\t\t    p->bytesPerRow * sweet_div_up(p->height, p->elementHeight));',
+         '''\t\t\tuint64_t min_row = (uint64_t)sweet_div_up(p->width, p->elementWidth) * p->bytesPerElement;
+\t\t\tuint64_t need = (uint64_t)p->bytesPerRow * sweet_div_up(p->height, p->elementHeight);
+\t\t\tif (p->bytesPerRow < min_row || need > SWEET_SURFACE_MAX_ALLOC || next > SWEET_SURFACE_MAX_ALLOC) {
+\t\t\t\treturn kIOReturnBadArgument;
+\t\t\t}
+\t\t\tp->offset = sweet_dict_u32(pd, "IOSurfacePlaneOffset", (uint32_t)next);
+\t\t\tp->size = sweet_dict_u32(pd, "IOSurfacePlaneSize", (uint32_t)need);''')
+    edit(tree, surface,
+         '\t\t\t\tuint64_t need = (uint64_t)p->bytesPerRow * sweet_div_up(p->height, p->elementHeight);\n', '')
+    edit(tree, surface, '\t\t\tnext = round_page((uint64_t)p->offset + p->size);',
+         '''\t\t\tuint64_t plane_end = (uint64_t)p->offset + p->size;
+\t\t\tif (plane_end > SWEET_SURFACE_MAX_ALLOC) {
+\t\t\t\treturn kIOReturnBadArgument;
+\t\t\t}
+\t\t\tnext = round_page(plane_end);''')
+
+    # IOSurfaceClient copies 22H390's lock result to client + 0x70.
+    edit(tree, surface, 'IOSurface.framework (iOS 16.7)', 'IOSurface.framework (iPadOS 18.7.12)')
+    edit(tree, surface, 'struct out = lock result (0xa68)', 'struct out = lock result (0xc68)')
+    edit(tree, surface, '#define SWEET_SURFACE_RESULT_SIZE       0xa68',
+         '#define SWEET_SURFACE_RESULT_SIZE       0xc68\n'
+         '#define SWEET_SURFACE_PLANE_START       0x88\n'
+         '#define SWEET_SURFACE_PLANE_STRIDE      0x98\n'
+         'static_assert(SWEET_SURFACE_PLANE_START + SWEET_SURFACE_MAX_PLANES *\n'
+         '    SWEET_SURFACE_PLANE_STRIDE == SWEET_SURFACE_RESULT_SIZE, "IOSurface lock result size");')
+    path = tree / surface
+    text = path.read_text(encoding='utf-8', errors='surrogateescape')
+    start = text.index('\tput32(out, 0x1c, s->allocSize);\n')
+    stop = text.index('\n}\n\nstatic IOReturn\nsweet_struct_out', start)
+    edit(tree, surface, text[start:stop], '''\tput64(out, 0x20, s->allocSize);
+\tput64(out, 0x28, s->width);
+\tput64(out, 0x30, s->height);
+\tput64(out, 0x38, s->bytesPerRow);
+\tput64(out, 0x40, s->offset);
+\tput32(out, 0x48, s->pixelFormat);
+\tput32(out, 0x58, s->planeCount);
+\tmemcpy(out + 0x60, &s->bytesPerElement, 2);
+\tout[0x62] = s->elementWidth;
+\tout[0x63] = s->elementHeight;
+\tput32(out, 0x64, s->cacheMode);
+\tput32(out, 0x70, s->parentID);
+\tput32(out, 0x74, 1);
+\tfor (uint32_t i = 0; i < s->planeCount; i++) {
+\t\tuint8_t *p = out + SWEET_SURFACE_PLANE_START + i * SWEET_SURFACE_PLANE_STRIDE;
+\t\tconst struct sweet_surface_plane *pl = &s->planes[i];
+\t\tput64(p, 0x00, pl->width);
+\t\tput64(p, 0x08, pl->height);
+\t\tput64(p, 0x18, pl->offset);
+\t\tput64(p, 0x20, pl->bytesPerRow);
+\t\tput64(p, 0x28, pl->size);
+\t\tmemcpy(p + 0x30, &pl->bytesPerElement, 2);
+\t\tp[0x32] = pl->elementWidth;
+\t\tp[0x33] = pl->elementHeight;
+\t}''')
+    edit(tree, surface, "/* IOSurface.framework's lock result (copied to IOSurfaceClient + 0x68). */",
+         "/* 22H390 IOSurface.framework's lock result (copied to IOSurfaceClient + 0x70). */")
+
+
 def stage_power_sensors(tree):
     board = REPO / 'xnu' / 'patches'
     catalog = 'iokit/KernelConfigTables.cpp'
@@ -917,6 +990,7 @@ def stage(tree, sweet, hfs=None, target_header=None, prelink=None):
     stage_display_timing(tree)
     stage_display_layers(tree)
     stage_display_swap_abi(tree)
+    stage_surface_abi(tree)
     stage_power_sensors(tree)
     stage_wifi(tree)
     stage_cpu_scaling(tree)
