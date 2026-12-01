@@ -1671,6 +1671,12 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
 - 0269: LOC Get Engine Lock and Get NMEA Types after registering. gps10: lock 3 (network-initiated only; our
   sessions are mobile-initiated), NMEA types 0x3f (GGA, RMC, GSV, GSA, VTG, PQXFI). Neither blocks; the session
   again gives no NMEA at all, not even empty sentences, so the engine seems to run no fix cycles.
+- DIAG again (`bluediag=1` with `bluegnss=1`, gps11-14): the CMD path now works. 0x7c answers the build id
+  (MPSS.AT.4.0.c2.17-00194-SDM845_GEN_PACK), 0x7d 5 (set all F3 masks) and 0x60 (event reports on) answer
+  success. Nothing ever arrives on DATA. Tried without change: DATA/DCI announced again after each DIAG_ID
+  (0270), BUFFERING_TX_MODE on stream 1 plus PERIPHERAL_BUF_DRAIN_IMM as downstream `diagfwd_cntl.c` does,
+  msg and event masks with status ALL_ENABLED (`bluediag=9`, level 0x1f). Our CNTL packets match
+  linux-msm/diag byte for byte. The modem accepts masks and sends nothing; cause not found.
 
 **Bluetooth on by default (mem61, 0265).**
 - 0265: `bluebt` defaults to 5 (/dev/bluebt, the bridge's kernel control and nodes, BT nubs); `bluebt=0` turns it off.
