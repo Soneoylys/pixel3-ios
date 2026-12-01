@@ -1640,6 +1640,18 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   then segment 840's ack reported failure. The controller holds CTS past 100 ms during the unacked segments; the
   timed-out write was cancelled mid-packet. 0264: /dev/bluebt writes wait up to 2 s. mem60: no TX timeout.
 
+**Touch ID groundwork: the FPC TrustZone app loads (fpc1, 0273, 2026-12-01).**
+- Route from ios-redfin (Pixel 5, MIT), which has Touch ID working: its `sweetfpcd` drives the stock FPC TrustZone
+  app through a userland qseecom client. The Pixel 3 vendor image has the same app, `fpctzappfingerprint`
+  (FPC1270 sensor + FPC2050, SW23.3 2018, ELF64), and `cmnlib64`. Pins from Google's sdm845-b1c1-fingerprint.dtsi:
+  reset gpio7, irq gpio121 (both TLMM NORTH). Blobs extracted to work/fw/fpc (not in git).
+- 0273 (`bluepmem=1`): `/dev/pmem` with redfin's ioctl ABI, limited to its own buffers and the QSEE SMC ids.
+  `tools/qsee`: redfin's qseeprobe, plus `load-lib` for TZ_OS_LOAD_SERVICES_IMAGE (0x72000107): SDM845's DT has
+  no commonlib64-loaded-by-uefi, so HLOS loads cmnlib64 (redfin's Pixel 5 does not need this).
+- fpc1: QSEE version 5.0.0 (0x1400000), whitelist feature 0x401000; keymaster64 loaded as app 1 (by the
+  bootloader); cmnlib64 loads (result 0); `fpctzappfingerprint` APP_START succeeds as app id 2. A later lookup
+  by that name says not loaded: the app's registered name differs, or it exited.
+
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
   kernel QRTR stack a LOC client on port 0x30: Register Events (position, satellites, NMEA, time request, engine and

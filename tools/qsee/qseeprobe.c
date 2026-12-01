@@ -6,6 +6,7 @@
  *                                Stock Android logs "qseecom.qsee_version = 0x1402000" (5.2.0).
  *   qseeprobe lookup [NAME...]   TZ_OS_APP_LOOKUP per name (default: keymaster64 cmnlib64 fpctzappfingerprint):
  *                                loaded or not, and the app ID. The name goes in a zeroed 4 KB PMEM_ALLOC page.
+ *   qseeprobe fpc-gpio N         pixel3-ios: kern.sweet_fpc = N (1 reset, 2 edge latch, 3 both), then kern.sweet_fpc_state
  *   qseeprobe load-lib NAME DIR  pixel3-ios: TZ_OS_LOAD_SERVICES_IMAGE of DIR/NAME.mdt + .bNN (cmnlib64 on SDM845)
  *   qseeprobe load NAME DIR      ws-qsee-b: TZ_OS_APP_START of DIR/NAME.mdt + NAME.bNN in one contiguous buffer
  *   qseeprobe send-build-info ID ws-qsee-b: FPC g12/1 get_build_info to app ID (must be QSEE_APP's id)
@@ -547,6 +548,12 @@ static int cmd_enrol_test(uint32_t appid, int ms)
 int main(int argc, char **argv)
 {
 	const char *e;
+	/* pixel3-ios: leading QSEE_*=VALUE / FPCD_*=VALUE words are environment (bluesh run passes no environment) */
+	while (argc > 1 && (!strncmp(argv[1], "QSEE_", 5) || !strncmp(argv[1], "FPCD_", 5)) && strchr(argv[1], '=')) {
+		putenv(argv[1]);
+		argv++;
+		argc--;
+	}
 	dryrun = (e = getenv("QSEE_DRYRUN")) && atoi(e);
 	shmbridge = (e = getenv("QSEE_SHMBRIDGE")) && atoi(e);
 	if (!(e = getenv("QSEE_CONSOLE")) || atoi(e))
@@ -579,6 +586,17 @@ int main(int argc, char **argv)
 		return cmd_lookup(argc - 2, argv + 2);
 	if (!strcmp(argv[1], "load") && argc == 4)
 		return cmd_load(argv[2], argv[3]);
+	if (!strcmp(argv[1], "fpc-gpio") && argc == 3) {	/* pixel3-ios: kern.sweet_fpc = N (kernel 0274), then the pin state */
+		int v = atoi(argv[2]);
+		char st[200];
+		size_t l = sizeof(st);
+		if (sysctlbyname("kern.sweet_fpc", NULL, NULL, &v, sizeof(v)))
+			say("fpc-gpio: kern.sweet_fpc=%d: %s", v, strerror(errno));
+		if (sysctlbyname("kern.sweet_fpc_state", st, &l, NULL, 0))
+			snprintf(st, sizeof(st), "(%s)", strerror(errno));
+		say("fpc-gpio %d: %s", v, st);
+		return 0;
+	}
 	if (!strcmp(argv[1], "load-lib") && argc == 4) {	/* pixel3-ios: cmnlib64 as a services image */
 		qsee_load_lib = 1;
 		return cmd_load(argv[2], argv[3]);

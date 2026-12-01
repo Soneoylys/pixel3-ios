@@ -367,6 +367,10 @@ int check_appid(uint32_t appid)
 		say("refused: app id %u is keymaster64", appid);
 		return -1;
 	}
+	if (!strcmp(name, "-")) {	/* pixel3-ios: QSEE_APP=- : the app answers no name lookup; only keymaster64 is guarded */
+		say("check_appid: QSEE_APP=-: app id %u taken as given (not keymaster64 %u)", appid, km);
+		return 0;
+	}
 	if (lookup_name(name, &id) || id != appid) {
 		say("refused: %s is not loaded as app id %u (lookup id %u)", name, appid, id);
 		return -1;
