@@ -148,11 +148,13 @@ to consume those caches. The kernel workflow stages the generic sparse-index
 and early-initializer interfaces from the pinned XnuPrelink kit and checks
 for both markers in the built binary.
 
-`tools/ipados18-donor.py trust-bundle IPSW OUTPUT` produces the exact
-22H390 static and SystemOS boot-cache bundle. The payload tool accepts it
-with `--boot-args ipados18 --trust-cache OUTPUT`. CI checks that the original
-bytes land below the lowest kernel segment and that the ADT points to
-them.
+`tools/ipados18-donor.py trust-bundle IPSW OUTPUT` packs the original
+22H390 static, SystemOS and AppOS caches. AppOS carries the donor's Safari
+and authentication helpers and occupies the third boot slot for the
+Darwin 24 development kernel. The payload tool accepts the bundle with
+`--boot-args ipados18 --trust-cache OUTPUT` and also accepts the earlier
+two-cache bundle. CI checks the module extents and that the ADT points
+to the original bytes below the lowest kernel segment.
 
 On macOS, `tools/ipados18-donor.py kernelcache IPSW OUTPUT` extracts the
 hash-pinned 22H390 ARM64 kernel cache. The `prelink` command uses that

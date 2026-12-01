@@ -40,7 +40,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import adt  # noqa: E402
 
 MAGIC = b'PIXEL3PL'
-IPADOS18_TRUST_CACHE_SHA256 = 'f88df9c3b2fe529b49097a143ca53969a2de188ffbce6f3e6688693bbd740b74'
+IPADOS18_TRUST_CACHE_SHA256 = 'aea2bbe673c609eb758f32a345e19d8412be4748caf50c54bc628937e33c0f36'
+IPADOS18_LEGACY_TRUST_CACHE_SHA256 = 'f88df9c3b2fe529b49097a143ca53969a2de188ffbce6f3e6688693bbd740b74'
 HDR = struct.Struct('<8sII7Q608s')
 HDR_IPADOS18 = struct.Struct('<8sII7Q1024s')
 SEG = struct.Struct('<4Q')
@@ -149,8 +150,8 @@ def chosen_dram(root):
 
 def build(kernel, adt_blob, cmdline, ramdisk=None, *, boot_args='ios16', trust_cache=None):
     if trust_cache is not None:
-        if (boot_args != 'ipados18'
-                or hashlib.sha256(trust_cache).hexdigest() != IPADOS18_TRUST_CACHE_SHA256):
+        if (boot_args != 'ipados18' or hashlib.sha256(trust_cache).hexdigest() not in {
+                IPADOS18_TRUST_CACHE_SHA256, IPADOS18_LEGACY_TRUST_CACHE_SHA256}):
             sys.exit('TrustCache requires the pinned 22H390 donor bundle and iPadOS 18 boot arguments.')
     version, header, line_size = {
         'ios16': (1, HDR, 608),

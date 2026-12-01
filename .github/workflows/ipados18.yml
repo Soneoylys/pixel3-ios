@@ -317,6 +317,14 @@ jobs:
           check_boot_image(build / "baseline-boot.img", payload, baseline_args)
           print("Verified the production arm64 shim, exact Darwin 24 payload and both stock DTBs")
           trust = (build / "boot-trust.bin").read_bytes()
+          count, static_offset, system_offset, app_offset = struct.unpack_from("<4I", trust)
+          assert count == 3 and static_offset == 16
+          assert static_offset < system_offset < app_offset < len(trust)
+          for start, end, entries in zip((static_offset, system_offset, app_offset),
+                                         (system_offset, app_offset, len(trust)), (2830, 89, 30)):
+              version, _, entry_count = struct.unpack_from("<I16sI", trust, start)
+              assert version == 2 and entry_count == entries
+              assert end - start == 24 + entry_count * 24
 
           def check_trust_payload(candidate):
               _, _, count, vm, _, dram, _, _, adt_off, adt_size, _ = HDR_IPADOS18.unpack_from(candidate)
@@ -336,7 +344,7 @@ jobs:
                                       (build / "blueline.adt").read_bytes(), baseline_args,
                                       boot_args="ipados18", trust_cache=trust)
           count = check_trust_payload(candidate)
-          print("Verified the original 22H390 static and SystemOS caches below the Darwin 24 kernel")
+          print("Verified the original 22H390 static, SystemOS and AppOS caches below the Darwin 24 kernel")
           donor = runpy.run_path("tools/ipados18-donor.py")
           donor["emit_prelinked_kernel"](
               (build / "donor.arm64").read_bytes(), build / "kernel.development.sweet.unstripped.noctf",

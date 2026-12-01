@@ -65,14 +65,16 @@ def inspect_ipsw(path):
 
 def boot_trust_cache(archive):
     paths = donor_components(archive)
-    # Match the reference boot format: the static cache, then the SystemOS cache.
+    # Keep the original static and SystemOS slots, followed by AppOS for the
+    # development kernel's engineering slot.
     with tempfile.TemporaryDirectory() as directory:
         member = Path(directory) / 'cache.im4p'
         modules = []
-        for key in TRUST_CACHES[:2]:
+        for key in TRUST_CACHES:
             member.write_bytes(archive.read(paths[key]))
             modules.append(adt.load(member))
-    bundle = struct.pack('<III', 2, 12, 12 + len(modules[0])) + b''.join(modules)
+    static, system, app = modules
+    bundle = struct.pack('<4I', 3, 16, 16 + len(static), 16 + len(static) + len(system)) + static + system + app
     if hashlib.sha256(bundle).hexdigest() != IPADOS18_TRUST_CACHE_SHA256:
         raise ValueError('the donor boot trust-cache bundle differs from the 22H390 pin')
     return bundle
@@ -232,7 +234,7 @@ def main():
     extract = commands.add_parser('extract', help='extract the selected donor files into a new directory')
     extract.add_argument('ipsw', type=Path)
     extract.add_argument('output', type=Path)
-    trust = commands.add_parser('trust-bundle', help='pack the two pinned donor boot trust caches')
+    trust = commands.add_parser('trust-bundle', help='pack the pinned Static, SystemOS and AppOS trust caches')
     trust.add_argument('ipsw', type=Path)
     trust.add_argument('output', type=Path)
     kernel = commands.add_parser('kernelcache', help='extract the pinned donor ARM64 kernelcache on macOS')
