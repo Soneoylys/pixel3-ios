@@ -1679,6 +1679,8 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   linux-msm/diag byte for byte. The modem accepts masks and sends nothing; cause not found.
 - 0271: `bluegnss_mode=0` asks DMS for online instead of low power. gps15: every request DEVICE_NOT_READY
   (0x34), mode stays 5, as in cell4-7 before item 134 and MCFG. Low power is accepted, online is not.
+- 0272: LOC INFORM_CLIENT_REVISION 2 before REG_EVENTS (as the QTI HAL and ios-redfin's sweetlocd). gps16:
+  accepted; engine on after the low-power restart, then no position, NMEA or SV indications in 6 min. No change.
 
 **Bluetooth on by default (mem61, 0265).**
 - 0265: `bluebt` defaults to 5 (/dev/bluebt, the bridge's kernel control and nodes, BT nubs); `bluebt=0` turns it off.

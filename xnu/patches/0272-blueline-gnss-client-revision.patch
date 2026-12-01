@@ -1,0 +1,22 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] blueline: gnss informs the LOC client revision first
+
+QMI LOC INFORM_CLIENT_REVISION (0x20, revision 2) before REG_EVENTS, as
+Qualcomm's location HAL does on open and as ios-redfin's sweetlocd
+(DenialOfGravity/ios-redfin, MIT, phone/locd/loc.c) does. gps8-10: the
+engine runs but sends no NMEA or SV data.
+---
+--- a/bsd/dev/blueline_wifi.c
++++ b/bsd/dev/blueline_wifi.c
+@@ -3060,6 +3060,11 @@
+ 	uint64_t mask = (1ull << 0) | (1ull << 1) | (1ull << 2) | (1ull << 4) | (1ull << 7) | (1ull << 8);
+ 	uint32_t n = gnss_tlv(b, 0x01, &mask, 8);
+ 	printf("BLUELINE GNSS: LOC at %u:%#x, registering events %#llx\n", node, port, mask);
++	{	/* 0272: INFORM_CLIENT_REVISION 2 first, as the QTI HAL and ios-redfin's sweetlocd (loc.c) do */
++		uint8_t rb[8];
++		uint32_t rev = 2;
++		gnss_send(0x20u, rb, gnss_tlv(rb, 0x01, &rev, 4));
++	}
+ 	gnss_send(LOC_REG_EVENTS, b, n);
+ }
+ 
