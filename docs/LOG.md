@@ -1747,6 +1747,8 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   SMC on other cores cpu0 was in no SMC: it went into the secure world through a secure interrupt (FIQ).
   Suspect: gpio121. Our latch sets its INTR_CFG to raw status + rising edge (0xe2 -> 0xf6) but keeps the boot
   target field (7), not Linux's KPSS target (3); the sensor toggles it 60+ times per sensor-init.
+- fpc30a (fpc-gpio 1: no latch, INTR_CFG stays 0xe2): hung in sensor-init 7, same shape. The latch is not it.
+  Idle is plain WFI (bluecpu_idle off). Open: what makes TZ hold cpu0.
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
