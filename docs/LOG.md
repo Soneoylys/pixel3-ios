@@ -1763,6 +1763,9 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   started as the short 22 ms call began, which fits call entry rather than SPI traffic.
 - 0292: pmem pages are write-combined (pmap_set_cache_attributes, physmap included) while pmem owns them,
   default again before free. fpc35 a-e: 50/50 sensor-inits, no hang (was ~1 in 5). Call times unchanged.
+- fpc36 (no finger): full chain on 0292 — sensor-init, km SET_VERSION + shared HMAC, gatekeeper VERIFY of the
+  test uid (3 RPMB writes, blocks 1040-1043, counter 5276 -> 5279), HAT -> authorize_enrol, begin_enrol; the
+  20 s enrol then timed out cleanly (no finger), DB left empty, TA unloaded. Ready for the finger run.
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
