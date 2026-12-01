@@ -752,9 +752,17 @@ def stage_wifi(tree):
     edit(tree, wifi, anchor, additions(new_server) + anchor)
     anchor = '\t\treturn;\n\t}\n\tif (!qmi_parse(d, n, &m) || m.type != QMI_REQUEST) {'
     edit(tree, wifi, anchor, additions(dispatch) + anchor)
+    dispatch, = apply(tree, board, '0268', {wifi: (5,)})[wifi]
+    anchor = '\tif (!qmi_parse(d, n, &m) || m.type != QMI_REQUEST) {'
+    edit(tree, wifi, anchor, additions(dispatch) + anchor)
+    # Only the DMS endpoint selected by the opt-in can change modem state.
+    edit(tree, wifi, '\t\tgnss_dms_data(d, n);\n',
+         '\t\tif (gn.dms_seen && h->src_node == gn.dms_node && h->src_port == gn.dms_port) {\n'
+         '\t\t\tgnss_dms_data(d, n);\n'
+         '\t\t}\n')
     # The earlier WLAN patch already defines this QMI message type.
-    edit(tree, wifi, '#define LOC_INJECT_UTC\t\t0x38u\n#define QMI_INDICATION\t\t4\n',
-         '#define LOC_INJECT_UTC\t\t0x38u\n')
+    anchor = '#define DMS_SET_OP_MODE\t\t0x2eu\n'
+    edit(tree, wifi, anchor + '#define QMI_INDICATION\t\t4\n', anchor)
 
 
 def stage_cpu_scaling(tree):
@@ -1023,6 +1031,13 @@ def stage(tree, sweet, hfs=None, target_header=None, prelink=None):
     stage_smp_fault_recovery(tree)
     stage_cpu_idle(tree)
     stage_speaker(tree)
+    # Modem metadata uses the shared SMEM mutex from the ADSP transport.
+    apply(tree, REPO / 'xnu' / 'patches', '0267')
+    # A pre-existing firmware item can be shorter than the requested record.
+    edit(tree, 'bsd/dev/blueline_wifi.c', '\t\treturn off;\n\t}\n'
+         '\tprintf("BLUELINE WIFI: about to take TCSR mutex 3',
+         '\t\treturn got >= size ? off : 0;\n\t}\n'
+         '\tprintf("BLUELINE WIFI: about to take TCSR mutex 3')
     stage_haptics(tree)
     if prelink:
         stage_prelink(tree, prelink)
