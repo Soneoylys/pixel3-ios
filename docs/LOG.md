@@ -1757,6 +1757,12 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
 - 0291 bluefpc_blind=N: FPC waits sleep N ms and skip gpio121 reads (no TLMM access during sensor-init).
 - fpc34a (blind=2, fpc-gpio 1): 4 sensor-inits OK, then the same hang with int 228 = 1. Our TLMM access is not
   the violation. APP_REGION_NOTIFICATION is correctly skipped (ABL passes androidboot.keymaster=1).
+- Cause: pmem buffers (handed to TZ) were cacheable, with a second cacheable alias in XNU's physmap. QSEE
+  XPU-protects buffers during an app call; a clean-line eviction or prefetch then counts as a violation and TZ
+  parks cpu0 (same as CVE-2024-46689; Linux keeps qseecom buffers in an uncached carve-out). Two of the hangs
+  started as the short 22 ms call began, which fits call entry rather than SPI traffic.
+- 0292: pmem pages are write-combined (pmap_set_cache_attributes, physmap included) while pmem owns them,
+  default again before free. fpc35 a-e: 50/50 sensor-inits, no hang (was ~1 in 5). Call times unchanged.
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the

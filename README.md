@@ -116,6 +116,11 @@ Updated as work lands. The detail is in the [engineering log](https://github.com
   the same rig: 176 mA. Next: a flashed standalone boot (slot A) and a soak test. Later: a suspend
   path (all subsystems voting down, USB off the bus). Still: CommCenter restarting every ~17 s.
 
+**In progress: Touch ID**
+- Done: the stock fingerprint TrustZone app loads and its sensor-init runs 50/50 times (fpc35). The hangs
+  were XPU violations from cached aliases of the buffers handed to TrustZone; they are write-combined now (0292).
+- Next: enrol a finger in the TrustZone app, then the iOS side (biometrickitd on the TA).
+
 **In progress: camera into iOS**
 - Done: capture servers on, the plug-in loads in mediaserverd, Core Image's Metal kernels compile (am-0006),
   AVFoundation lists the back camera with CMCapture's named formats.
