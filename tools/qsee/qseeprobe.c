@@ -597,6 +597,21 @@ int main(int argc, char **argv)
 		say("fpc-gpio %d: %s", v, st);
 		return 0;
 	}
+	if (!strcmp(argv[1], "rpmb-mode") && argc == 3) {	/* pixel3-ios: kern.sweet_rpmb 0|1 (kernel 0275, read-only) */
+		int v = atoi(argv[2]);
+		char st[320];
+		size_t l = sizeof(st);
+		if (v != 0 && v != 1) {
+			say("rpmb-mode: only 0 (off) or 1 (read-only)");
+			return 2;
+		}
+		if (sysctlbyname("kern.sweet_rpmb", NULL, NULL, &v, sizeof(v)))
+			say("rpmb-mode: kern.sweet_rpmb=%d: %s", v, strerror(errno));
+		if (sysctlbyname("kern.sweet_rpmb_info", st, &l, NULL, 0))
+			snprintf(st, sizeof(st), "(%s)", strerror(errno));
+		say("rpmb-mode %d: %s", v, st);
+		return 0;
+	}
 	if (!strcmp(argv[1], "load-lib") && argc == 4) {	/* pixel3-ios: cmnlib64 as a services image */
 		qsee_load_lib = 1;
 		return cmd_load(argv[2], argv[3]);
