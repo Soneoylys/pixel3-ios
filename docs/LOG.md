@@ -1692,6 +1692,14 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
 - FPC sensor-init (fpc10/11/14): the SMC runs long (60+ FPC IRQs from the sensor reset) and the USB link and live
   log stop mid-call (fpc10: waitq lock timeout panic); the CE vote is not the cause (fpc14, `bluepmem_ce_kbps=0`).
   pm_smc held preemption off across every INTERRUPTED resume; 0280 disables it only around each SMC (as Linux).
+- fpc16/fpc17 (0280): sensor-init no longer starves the CPU (491 resumes, 1.3 s), but the phone reset silently
+  mid-call (fpc16 in VERIFY, fpc17 in sensor-init): a preempted call could resume on another core while the first
+  went to PSCI idle. 0281 binds the thread to its CPU for the whole call (preemptible, not migratable).
+- fpc18 (0281): no reset. After `km-hmac`, GET_AUTH_TOKEN_KEY returns its 152-byte blob; gatekeeper VERIFY of the
+  test uid returns a 69-byte password HAT (SID echoed); the FPC chain init_hw_auth (3,5) -> enrol challenge (3,2) ->
+  VERIFY with that challenge -> authorize_enrol (3,3) all return 0. Write counter 5268 -> 5276, every write in
+  blocks 1040-1087. `km-configure` is not needed (it still returns -38 and breaks the auth-token key until reboot).
+  Next: enrol-test with QSEE_AUTH=1 and a finger, so end_enrol stores the template.
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
