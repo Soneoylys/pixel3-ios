@@ -1132,6 +1132,8 @@ static int km_cmd_allowed(uint32_t cmd, uint32_t uid)
 		return 1;
 	if (cmd == 0x207 && uid == 0x207)	/* SET_VERSION: only the stock KeymasterUtils payload (cmd_km_setversion) */
 		return 1;
+	if ((cmd == 0x20e || cmd == 0x20f || cmd == 0x706 || cmd == 0x707) && uid == cmd)	/* pixel3-ios: HMAC sharing */
+		return 1;
 	if (cmd == 0x116 && uid == 0x116)	/* pixel3-ios: KM4 CONFIGURE (OS version + patch level, RAM only; cmd_km_configure) */
 		return 1;
 	if (cmd == 0x1001 && uid == GK_UID && gk_writes_allowed)	/* phase 3: enroll of the private uid only */
@@ -1462,6 +1464,40 @@ static int cmd_km_configure(uint32_t osver, uint32_t patch)
 	lsnr_all_down();
 	print_notes();
 	return write_attempts ? 6 : rc ? 2 : (int)g32(rsp) ? 5 : 0;
+}
+
+/*
+ * pixel3-ios: KM4 HMAC key agreement, as keystore does at boot (libqtikeymaster4 get_hmac_sharing_parameters @0xf81c,
+ * compute_shared_hmac @0xfa48). GET {cmd} -> {status, seed[32], nonce[32]}; COMPUTE {cmd, off 12, n, n x 64-byte params}
+ * -> {status, sharing check[32]}. Ids 0x20e/0x20f, or 0x706/0x707 when the HAL's version field is 2 (alt=1).
+ * The TA's "HMAC Key sharing parameters are not yet done" blocks auth tokens until this ran. RAM only.
+ */
+static int cmd_km_hmac(int alt)
+{
+	uint32_t km, cg = alt ? 0x706 : 0x20e, cc = alt ? 0x707 : 0x20f;
+	int mode = sysctl_int("kern.sweet_rpmb");
+	if (mode != 1) {
+		lg("REFUSED: km-hmac runs with kern.sweet_rpmb = 1 (writes refused), now %d", mode);
+		return 2;
+	}
+	if (km_appid(&km) || listeners_cmd_begin())
+		return 2;
+	uint8_t req[12 + 64] = { 0 }, rsp[0x48] = { 0 };
+	put_u32(req, cg);
+	int rc = km_send(km, req, 4, 0xa000, 4, 0xa000 - 4, rsp, sizeof(rsp), cg);
+	int st = (int)g32(rsp);
+	lg("km GET_HMAC_SHARING_PARAMS %#x: rc %d status %d", cg, rc, st);
+	if (!rc && !st) {
+		put_u32(req, cc), put_u32(req + 4, 12), put_u32(req + 8, 1);
+		memcpy(req + 12, rsp + 4, 64);	/* our own {seed, nonce}: the only KM instance */
+		memset(rsp, 0, sizeof(rsp));
+		rc = km_send(km, req, sizeof(req), 0xa000, sizeof(req), 0xa000 - sizeof(req), rsp, sizeof(rsp), cc);
+		st = (int)g32(rsp);
+		lg("km COMPUTE_SHARED_HMAC %#x (1 param set): rc %d status %d", cc, rc, st);
+	}
+	lsnr_all_down();
+	print_notes();
+	return write_attempts ? 6 : rc ? 2 : st ? 5 : 0;
 }
 #endif /* QSEE_LSNR_LIB */
 
