@@ -1,0 +1,158 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] blueline: gnss puts the modem in low power mode (DMS)
+
+With bluegnss=1, ask DMS (service 2) for the operating mode when it is
+announced, on LOC indications until it answers, and after each session
+timeout; log mode, offline reason and hardware-restricted flag. gps4:
+DEVICE_NOT_READY first, later mode 5 (shutting down): nothing on our side
+sets a mode (Android's RIL does). Once the mode reads, Set Operating Mode
+low power (airplane mode: cellular RF off, GNSS allowed).
+---
+--- a/bsd/dev/blueline_wifi.c
++++ b/bsd/dev/blueline_wifi.c
+@@ -2870,6 +2870,10 @@
+ #define LOC_FIX_SESSION_IND	0x2cu
+ #define LOC_SET_OP_MODE		0x4au
+ #define LOC_INJECT_UTC		0x38u
++#define DMS_SERVICE		2u
++#define DMS_PORT		0x31u	/* 0268: operating mode queries */
++#define DMS_GET_OP_MODE		0x2du
++#define DMS_SET_OP_MODE		0x2eu
+ #define QMI_INDICATION		4
+ 
+ static struct {
+@@ -2879,9 +2883,81 @@
+ 	uint32_t n_pos, n_fix, n_sv, n_nmea, n_gsv, n_other;
+ 	uint64_t last_log;
+ 	struct { double lat, lon; float hunc, alt; uint64_t utc_ms; uint32_t status; bool valid; } fix;
++	uint32_t dms_node, dms_port, dms_tries;
++	bool dms_seen, dms_set;
+ } gn;
+ 
++/* 0268: DMS Get Operating Mode (libqmi qmi-service-dms.json), when DMS is up and with each session timeout. */
+ static void
++gnss_dms_query(void)
++{
++	if (!gn.dms_seen) {
++		return;
++	}
++	uint8_t q[7] = { QMI_REQUEST, 0, 0, DMS_GET_OP_MODE, 0, 0, 0 };
++	uint16_t txn = ++gn.txn;
++	memcpy(q + 1, &txn, 2);
++	int e = qrtr_send(Q_DATA, DMS_PORT, gn.dms_node, gn.dms_port, q, sizeof(q));
++	printf("BLUELINE GNSS: > DMS get operating mode%s\n", e ? ": not sent" : "");
++}
++
++/*
++ * Nothing on our side sets an operating mode (Android's RIL does), and the modem drifts to "shutting down" (gps4).
++ * bluegnss=1 asks for low power (1): airplane mode, cellular RF off, GNSS allowed. The answer arrives after the
++ * modem is ready; until then each LOC message asks again (up to 20 times).
++ */
++static void
++gnss_dms_set_lpm(void)
++{
++	uint8_t q[11] = { QMI_REQUEST, 0, 0, DMS_SET_OP_MODE, 0, 4, 0, 0x01, 1, 0, 1 };
++	uint16_t txn = ++gn.txn;
++	memcpy(q + 1, &txn, 2);
++	int e = qrtr_send(Q_DATA, DMS_PORT, gn.dms_node, gn.dms_port, q, sizeof(q));
++	printf("BLUELINE GNSS: > DMS set operating mode low power%s\n", e ? ": not sent" : "");
++}
++
++static void
++gnss_dms_data(const uint8_t *d, uint32_t n)
++{
++	struct qmi_msg m;
++	if (!qmi_parse(d, n, &m) || m.type != QMI_RESPONSE) {
++		return;
++	}
++	if (m.id == DMS_SET_OP_MODE) {
++		uint16_t l = 0, r[2] = { 0xffff, 0xffff };
++		const uint8_t *p = qmi_get(&m, 0x02, &l);
++		if (p && l >= 4) {
++			memcpy(r, p, 4);
++		}
++		printf("BLUELINE GNSS: DMS set operating mode: result %u error %#x\n", r[0], r[1]);
++		if (r[0] == 0) {
++			gn.dms_set = true;
++		}
++		gnss_dms_query();
++		return;
++	}
++	if (m.id != DMS_GET_OP_MODE) {
++		return;
++	}
++	uint16_t l = 0, r[2] = { 0xffff, 0xffff }, reason = 0;
++	const uint8_t *p = qmi_get(&m, 0x02, &l);
++	if (p && l >= 4) {
++		memcpy(r, p, 4);
++	}
++	uint32_t mode = qmi_u32(&m, 0x01, 0xff), hw = qmi_u32(&m, 0x11, 0xff);
++	if ((p = qmi_get(&m, 0x10, &l)) && l >= 2) {
++		memcpy(&reason, p, 2);
++	}
++	static const char *const names[] = { "online", "low power", "factory test", "offline", "reset", "shutting down",
++		                             "persistent low power", "mode-only low power" };
++	printf("BLUELINE GNSS: DMS operating mode %u (%s), offline reason %#x%s, hardware restricted %u (result %u error %#x)\n",
++	    mode, mode < 8 ? names[mode] : "?", reason, qmi_get(&m, 0x10, &l) ? "" : " (none given)", hw, r[0], r[1]);
++	if (r[0] == 0 && mode != 1 && !gn.dms_set) {
++		gnss_dms_set_lpm();
++	}
++}
++
++static void
+ gnss_send(uint16_t id, const void *tlvs, uint32_t tlen)
+ {
+ 	struct qmi_buf q;
+@@ -2910,13 +2986,20 @@
+ gnss_new_server(uint32_t service, uint32_t node, uint32_t port)
+ {
+ 	int on = 0;
+-	if (service != GNSS_SERVICE || node == QRTR_NODE_APPS) {
++	if ((service != GNSS_SERVICE && service != DMS_SERVICE) || node == QRTR_NODE_APPS) {
+ 		return;
+ 	}
+ 	(void)PE_parse_boot_argn("bluegnss", &on, sizeof(on));
+ 	if (!on) {
+ 		return;
+ 	}
++	if (service == DMS_SERVICE) {
++		gn.dms_node = node;
++		gn.dms_port = port;
++		gn.dms_seen = true;
++		gnss_dms_query();
++		return;
++	}
+ 	gn.on = true;
+ 	gn.node = node;
+ 	gn.port = port;
+@@ -2966,6 +3049,9 @@
+ 		gn.fix.valid = true;
+ 		gn.n_fix++;
+ 	}
++	if (status == 3) {
++		gnss_dms_query();	/* 0268 */
++	}
+ 	if (gn.n_pos <= 5 || gn.n_pos % 30 == 0 || (lo && gn.n_fix == 1)) {
+ 		printf("BLUELINE GNSS: position report %u: status %u, %s, horizontal uncertainty %d m, %u satellites used, "
+ 		    "technology %#x, fixes %u\n", gn.n_pos, status, lo ? "position present" : "no position", (int)hunc, used,
+@@ -3031,6 +3117,9 @@
+ 	if (m.type != QMI_INDICATION) {
+ 		return;
+ 	}
++	if (gn.dms_seen && !gn.dms_set && gn.dms_tries++ < 20) {	/* 0268 */
++		gnss_dms_query();
++	}
+ 	switch (m.id) {
+ 	case LOC_POSITION_IND:
+ 		gnss_position(&m);
+@@ -3099,6 +3188,10 @@
+ 		gnss_data(h, d, n);
+ 		return;
+ 	}
++	if (h->dst_port == DMS_PORT) {	/* 0268 */
++		gnss_dms_data(d, n);
++		return;
++	}
+ 	if (dg.on && dg.cmd_seen && h->src_node == dg.cmd_node && h->src_port == dg.cmd_port && h->dst_port != DIAG_CMD_PORT) {
+ 		printf("BLUELINE DIAG: data from the modem's CMD server to port %#x, %u bytes\n", h->dst_port, n);
+ 	}

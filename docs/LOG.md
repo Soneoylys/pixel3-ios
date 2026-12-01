@@ -1652,6 +1652,14 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   No NMEA or satellite-info indications at all. TIMEOUT, not PHONE_OFFLINE, so the engine ran but heard nothing.
 - Open: the phone sat indoors; the modem also boots OFFLINE (see cell8) and may keep the GNSS RF off. A test near a
   window or outside separates the two.
+- The user confirmed the phone has a sky view, so the cause is on the modem side.
+- 0267: SMEM item 134 (SMEM_ID_VENDOR0, `struct modem_smem_info`) from socinfo before the MBA starts, as Google's
+  modemsmem.c and mainline's new `google,require-socinfo` (qcom_q6v5_mss) do; the Pixel 3-5a modem firmware reads the
+  platform from it. gps3: written (socinfo format 0.15, platform 5, subtype 0, version 2.40); GNSS unchanged.
+  `bluemodemsmem=0` skips it.
+- 0268: DMS operating mode logged. gps4: DEVICE_NOT_READY first, then mode 5 (shutting down), no offline reason.
+  Nothing on our side sets a mode (Android's RIL does). gps5: Set Operating Mode low power answered success, mode
+  stays 5; GNSS unchanged. Next: why the modem sits in "shutting down".
 
 **Bluetooth on by default (mem61, 0265).**
 - 0265: `bluebt` defaults to 5 (/dev/bluebt, the bridge's kernel control and nodes, BT nubs); `bluebt=0` turns it off.
