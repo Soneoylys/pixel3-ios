@@ -86,6 +86,9 @@ jobs:
           test "$root/$dsc/dyld_shared_cache_arm64" -ef \
                "$root/private/preboot/Cryptexes/OS/$dsc/dyld_shared_cache_arm64"
           test "$(plutil -extract ProductBuildVersion raw "$root/System/Library/CoreServices/SystemVersion.plist")" = 22H390
+          prefs="$root/private/var/mobile/Library/Preferences/com.apple.springboard.plist"
+          test "$(sudo plutil -extract SBHomeScreenScreenTypeOverride raw "$prefs")" = D22
+          test "$(stat -f '%u:%g:%Lp' "$prefs")" = 501:501:600
           python3 - "$root/private/var/preferences/SystemConfiguration/preferences.plist" <<'PY'
           import plistlib
           import sys
@@ -287,7 +290,7 @@ jobs:
           # Driver settings from upstream's blueui/bluetest sets for the assembled root.
           boot_args='debug=0xc serial=3 cpus=1 keepsyms=1 rd=ufsroot0 ignition_level=1'
           boot_args+=' bluegpu=8 bluegpu_mhz=710 bluegpu_dcvs=1 bluedpu_flip=1 sweetfb_noconsole=1 sweetfb_hz=60 bluesnd=4'
-          userland_args="$boot_args ufsrw=1 rootrw=1"
+          userland_args="$boot_args ufsrw=1 rootrw=1 bluesbphone=1"
           python3 tools/ipados18-donor.py adt "$build/DeviceTree.j171ap.im4p" "$build/blueline.adt" \
             --gpu-fw work/fw/a630_gmu.bin --gpu-sqe "$fw/a630_sqe.fw" --gpu-zap "$fw/a630_zap.mdt" \
             --wlan-fw "$fw" --adsp-fw "$fw" --haptic-fw "$fw"

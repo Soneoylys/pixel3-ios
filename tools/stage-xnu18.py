@@ -917,6 +917,34 @@ def stage_haptics(tree):
          '\t\tblueline_haptic_start();\n\t}\n')
 
 
+def stage_springboard_phone_profile(tree):
+    # 22H390's SpringBoardHome uses the OS variant to expose its D22 grid.
+    anchor = '\tint err = sysctl_handle_quad(oidp, arg1, arg2, req);\n\treset_debug_syscall_rejection_mode();\n'
+    edit(tree, 'bsd/kern/kern_sysctl.c', anchor, '''
+#if defined(SWEET)
+	/* Give only the stock 22H390 SpringBoard its internal layout preference. */
+	static const unsigned char springboard_cdhash[CS_CDHASH_LEN] = {
+		0x6b, 0x8d, 0x2f, 0x8d, 0x42, 0x58, 0x4e, 0xe8, 0x1c, 0xdd,
+		0xa1, 0xca, 0xe2, 0x7e, 0x9c, 0xb9, 0x90, 0xfe, 0x47, 0xec,
+	};
+	uint64_t springboard_status = osvariant_status;
+	unsigned char cdhash[CS_CDHASH_LEN];
+	int phone_profile = 0;
+	if (req->newptr == 0 && req->p != PROC_NULL &&
+	    (springboard_status & OS_VARIANT_STATUS_INITIAL_BITS) == OS_VARIANT_STATUS_INITIAL_BITS &&
+	    strcmp(proc_best_name(req->p), "SpringBoard") == 0 &&
+	    PE_parse_boot_argn("bluesbphone", &phone_profile, sizeof(phone_profile)) && phone_profile == 1 &&
+	    (proc_getcsflags(req->p) & CS_VALID) != 0 &&
+	    proc_getcdhash(req->p, cdhash) == 0 && memcmp(cdhash, springboard_cdhash, sizeof(cdhash)) == 0) {
+		const unsigned int shift = OS_VARIANT_SFP_INTERNAL_RELEASE_TYPE * OS_VARIANT_STATUS_BIT_WIDTH;
+		springboard_status &= ~((uint64_t)OS_VARIANT_STATUS_MASK << shift);
+		springboard_status |= (uint64_t)OS_VARIANT_S_YES << shift;
+		arg1 = &springboard_status;
+	}
+#endif
+'''.lstrip('\n') + anchor)
+
+
 def stage_prelink(tree, prelink):
     require_pin(prelink, PRELINK)
     patches = prelink / 'patches'
@@ -1031,6 +1059,7 @@ def stage(tree, sweet, hfs=None, target_header=None, prelink=None):
     stage_cpu_idle(tree)
     stage_speaker(tree)
     stage_haptics(tree)
+    stage_springboard_phone_profile(tree)
     if prelink:
         stage_prelink(tree, prelink)
     git(tree, 'diff', '--check', check=True)

@@ -156,6 +156,20 @@ else
 		mkdir -p "$network_prefs"
 		python3 "$here/configd-prefs.py" --seed "$network_prefs/preferences.plist"
 	)
+	# Enable the native D22 Home Screen layout for the matching boot profile.
+	if [[ $(plutil -extract ProductBuildVersion raw "$root/System/Library/CoreServices/SystemVersion.plist") == 22H390 ]]; then
+		mobile=$root/private/var/mobile
+		for directory in "$mobile" "$mobile/Library" "$mobile/Library/Preferences"; do
+			[[ ! -L $directory ]] || { echo "unexpected preferences symlink: $directory" >&2; exit 1; }
+			if [[ ! -d $directory ]]; then install -d -o 501 -g 501 -m 0755 "$directory"; fi
+		done
+		prefs=$mobile/Library/Preferences/com.apple.springboard.plist
+		[[ ! -L $prefs ]] || { echo "unexpected preferences symlink: $prefs" >&2; exit 1; }
+		if [[ ! -e $prefs ]]; then plutil -create binary1 "$prefs"; fi
+		plutil -replace SBHomeScreenScreenTypeOverride -string D22 "$prefs"
+		chown 501:501 "$prefs"
+		chmod 0600 "$prefs"
+	fi
 	if [[ -n $graphics ]]; then
 		python3 "$here/ipados18-root-drivers.py" "$root" "$graphics" "$speaker"
 	fi

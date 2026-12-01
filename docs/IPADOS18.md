@@ -46,10 +46,12 @@ The 22H390 SpringBoardHome lookup also reads
 `SBHomeScreenScreenTypeOverride` through SpringBoardFoundation.
 `D22` selects the iPhone X icon grid. SpringBoardHome reads that preference
 only when `os_variant_has_internal_content("com.apple.SpringBoard")` is true.
-The stock 22H390 restore has a customer `SystemVersion.plist` with no
-`ReleaseType` key, which leaves that check false. The port keeps the donor's
-iPad device class. The roadmap's phone grid still needs a working path for
-the customer restore.
+The exported root seeds that preference in mobile's `com.apple.springboard`
+domain. The exported boot image sets `bluesbphone=1`. On that boot path,
+the kernel returns the internal-content variant to the signed 22H390
+SpringBoard process using its original CodeDirectory hash. The donor still
+reports the iPad device class. The preference selects the Home Screen grid.
+SpringBoard startup, icon layout, and status-bar rendering require phone testing.
 [Apple OS variant implementation](https://github.com/apple-oss-distributions/Libc/blob/main/libdarwin/variant.c)
 
 The macOS root-image tool can assemble locally prepared OS, SystemOS and

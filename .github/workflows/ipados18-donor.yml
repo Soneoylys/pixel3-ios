@@ -82,6 +82,9 @@ jobs:
             test "$(stat -f '%u:%g' "$root/private/var/$directory")" = 501:501
           done
           test "$(stat -f '%u:%g' "$root/private/var/db")" = 0:0
+          springboard_prefs="$root/private/var/mobile/Library/Preferences/com.apple.springboard.plist"
+          test "$(sudo plutil -extract SBHomeScreenScreenTypeOverride raw "$springboard_prefs")" = D22
+          test "$(stat -f '%u:%g:%Lp' "$springboard_prefs")" = 501:501:600
           prefs="$root/private/var/preferences/SystemConfiguration/preferences.plist"
           plutil -lint "$prefs"
           test "$(stat -f '%u:%g' "$prefs")" = 0:0
