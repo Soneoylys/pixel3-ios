@@ -119,7 +119,8 @@ Updated as work lands. The detail is in the [engineering log](https://github.com
 **In progress: Touch ID**
 - Done: the stock fingerprint TrustZone app loads and its sensor-init runs 50/50 times (fpc35). The hangs
   were XPU violations from cached aliases of the buffers handed to TrustZone; they are write-combined now (0292).
-- Next: enrol a finger in the TrustZone app, then the iOS side (biometrickitd on the TA).
+- Done: a real finger enrols in the TrustZone app (authorised by a gatekeeper token) and is matched (fpc38).
+- Next: the iOS side (biometrickitd on the TA).
 
 **In progress: camera into iOS**
 - Done: capture servers on, the plug-in loads in mediaserverd, Core Image's Metal kernels compile (am-0006),

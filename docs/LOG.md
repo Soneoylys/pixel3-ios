@@ -1766,6 +1766,12 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
 - fpc36 (no finger): full chain on 0292 — sensor-init, km SET_VERSION + shared HMAC, gatekeeper VERIFY of the
   test uid (3 RPMB writes, blocks 1040-1043, counter 5276 -> 5279), HAT -> authorize_enrol, begin_enrol; the
   20 s enrol then timed out cleanly (no finger), DB left empty, TA unloaded. Ready for the finger run.
+- fpc37: no finger (the cue reached the operator only when the step ended: bluesh output is buffered; the
+  live kernel log carries qseeprobe's lines as they happen, so cues now come from there).
+- fpc38 (owner's finger): authorised enrol DONE in 8 touches (status 271 per partial sample, 7 -> 0 remaining),
+  end_enrol finger id assigned, get_finger_ids count 1; identify 2 of 3 MATCH (score 117/156, coverage 61/98),
+  one no-match (-211). Template deleted after the test, DB empty, TA unloaded; 3 RPMB writes (counter 5285).
+  No hang across the run. First Touch ID enrol + match on this port, TrustZone side complete.
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
