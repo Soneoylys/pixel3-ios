@@ -208,6 +208,12 @@ path and iPadOS 18 Settings integration are pending device verification.
 The fresh root uses upstream's `configd-prefs.py` to seed the `en0` Wi-Fi
 service with IPv4 DHCP and automatic IPv6. The seed preserves an existing
 preferences file and leaves host naming to iPadOS.
+The 22H390 IO80211 framework uses the original get/set ioctl numbers and
+requests a `0x8d8`-byte scan or current-network reply. The kernel emits that
+layout with the existing fields at their original offsets and a larger
+information-element area. It retains the `0x48c`-byte reply for older callers.
+The hardware path reports the scan age in milliseconds and leaves the new
+timestamp field zero until its clock convention is verified.
 Upstream patch 0266 also provides an opt-in GNSS diagnostic over the same
 modem and QRTR transport. `bluegnss=1` with `bluewifi=6 bluewifi_step=4`
 requests a standalone QMI LOC session and reports acquisition status without

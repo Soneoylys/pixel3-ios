@@ -742,6 +742,26 @@ def stage_wifi(tree):
     edit(tree, FILES, anchor, additions(hunks[FILES][0]) + '\n' + anchor)
     apply(tree, board, '0183')
     apply(tree, board, '0248', only='bsd/dev/blueline_wifi.c')
+    apple80211 = 'bsd/dev/redwood_apple80211.c'
+    edit(tree, apple80211, '/* SCAN_RESULT (11) and CURRENT_NETWORK (103): 1164 bytes */',
+         '/* SCAN_RESULT (11) and CURRENT_NETWORK (103): 0x8d8 bytes on 22H390. */')
+    edit(tree, apple80211, '\tuint8_t elements[1024];\n',
+         '\tuint8_t elements[2048];\n'
+         '\tuint8_t reserved[0x8d0 - 0x88c];\n'
+         '\tuint64_t timestamp; /* unavailable; age_ms reports the measured age */\n')
+    edit(tree, apple80211, 'sizeof(struct apple80211_scan_result) == 1164 &&',
+         'sizeof(struct apple80211_scan_result) == 0x8d8 &&\n'
+         '    offsetof(struct apple80211_scan_result, timestamp) == 0x8d0 &&')
+    edit(tree, apple80211, '"a scan\'s result as iOS 16.5 has it"',
+         '"a scan\'s result as iPadOS 18.7.12 has it"')
+    edit(tree, apple80211, '\tunsigned room = sizeof(result->elements);',
+         '\tbool extended = request->req_len >= sizeof(*result);\n'
+         '\tunsigned room = extended ? sizeof(result->elements) : 1024;\n'
+         '\tsize_t length = extended ? sizeof(*result) : offsetof(struct apple80211_scan_result, elements) + room;')
+    edit(tree, apple80211, 'if (request->req_len >= sizeof(*result) && copyin',
+         'if (request->req_len >= length && copyin')
+    edit(tree, apple80211, 'error = give(request, result, sizeof(*result));',
+         'error = give(request, result, length);')
     wifi = 'bsd/dev/blueline_wifi.c'
     decl, new_server, dispatch = apply(tree, board, '0266', {wifi: (0, 1, 3)})[wifi]
     # The GNSS client uses the existing QRTR transport. Place its hooks apart
