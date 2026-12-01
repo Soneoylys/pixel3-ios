@@ -309,7 +309,7 @@ def modem_fs(d):
         dirs.sort()
         for f in sorted(files):
             full = os.path.join(root, f)
-            rel = os.path.relpath(full, d).replace(os.sep, '/').encode()
+            rel = os.path.relpath(full, d).encode()
             data = open(full, 'rb').read()
             path = rel + b'\0' * (4 - len(rel) % 4)
             out += struct.pack('<II', len(path), len(data)) + path + data + b'\0' * (-len(data) % 4)
