@@ -1708,6 +1708,13 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
 - 0283: early boot runs SCM calls of its own (Wi-Fi/ADSP PIL and memory assign, LMh, GPU zap); blueline_scm had a
   mutex, the GPU zap path and /dev/pmem none. All three now share it (Linux msm: one scm_lock); /dev/pmem holds it
   for the whole call.
+- fpc21 (0283, 5 boots x 10 sensor-inits): boot a 10/10; boot b passed 5, then panicked in the 6th. The ring log
+  (pulled from UFS) has it: cpu4 timed out on a ticket spinlock held for 3 s by a thread on cpu0, while the FPC SMC
+  ran on cpu5; cpu0 could not be halted, so no backtrace. The watchdog (bluetest=1 sets bluewdt=30) then bit,
+  which TZ does by dropping PS_HOLD: that is the "PS_HOLD power-off" in recovery, so earlier "silent resets" were
+  likely the same panic. fpc10 had the same shape with a waitq lock. 0283 does not fix it.
+- 0284: per-CPU breadcrumbs (last IRQ in/out, last SMC or FPC latch read, with time and thread), printed by the
+  watchdog's panic hook, to name what cpu0 is stuck in.
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
