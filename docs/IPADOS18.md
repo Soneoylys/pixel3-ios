@@ -217,12 +217,14 @@ drivers. The iPadOS 18 runtime ABI still needs validation.
 
 The power sensor path uses the upstream PM8998 RTC, PMI8998 and MAX1720x
 fuel-gauge readings, and the TSENS and PM8998 board thermal HID services.
+The exported boot uses the upstream live fuel-gauge and LMh flags from
+patch 0161 (`bluebatt=1 bluemax=2 bluelmh=1`).
 The platform expert reads the product and target names from the donor tree.
 
 The Wi-Fi path reuses the upstream modem firmware boot, GLINK/QRTR, RMTFS,
 WLFW, radio and en0/Apple80211 services. Supply the Pixel vendor firmware
-with `--wlan-fw DIR` when generating the donor ADT. The upstream radio
-arguments are `bluewifi=6 bluewifi_step=4 bluewifi_watch=0`. The firmware
+with `--wlan-fw DIR` when generating the donor ADT. The exported boot uses
+the upstream `bluewifi=6 bluewifi_step=4 bluewifi_watch=0` flags. The firmware
 path and iPadOS 18 Settings integration are pending device verification.
 The fresh root uses upstream's `configd-prefs.py` to seed the `en0` Wi-Fi
 service with IPv4 DHCP and automatic IPv6. The seed preserves an existing
