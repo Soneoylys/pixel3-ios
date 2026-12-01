@@ -1,0 +1,18 @@
+0277: the "Unhandled implementation specific error" panic prints ESR (EC, ISS), FAR and ELR.
+
+The gatekeeper SMC panic (fpc5-7) comes through arm64_platform_error from either a synchronous external abort or
+an SError; the bare message does not say which or where.
+
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -395,7 +395,9 @@
+ arm64_implementation_specific_error(arm_saved_state_t *state, uint32_t esr, vm_offset_t far)
+ {
+ #pragma unused (state, esr, far)
+-	panic_plain("Unhandled implementation specific error\n");
++	/* 0277: say which error (sync external abort or SError), where, and on what address */
++	panic_plain("Unhandled implementation specific error: esr %#x (ec %#x iss %#x) far %#lx elr %#llx\n", esr,
++	    (unsigned)ESR_EC(esr), (unsigned)ESR_ISS(esr), (unsigned long)far, (unsigned long long)get_saved_state_pc(state));
+ }
+ 
+ #if CONFIG_KERNEL_INTEGRITY
