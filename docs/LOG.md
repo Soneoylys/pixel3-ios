@@ -1677,6 +1677,8 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   (0270), BUFFERING_TX_MODE on stream 1 plus PERIPHERAL_BUF_DRAIN_IMM as downstream `diagfwd_cntl.c` does,
   msg and event masks with status ALL_ENABLED (`bluediag=9`, level 0x1f). Our CNTL packets match
   linux-msm/diag byte for byte. The modem accepts masks and sends nothing; cause not found.
+- 0271: `bluegnss_mode=0` asks DMS for online instead of low power. gps15: every request DEVICE_NOT_READY
+  (0x34), mode stays 5, as in cell4-7 before item 134 and MCFG. Low power is accepted, online is not.
 
 **Bluetooth on by default (mem61, 0265).**
 - 0265: `bluebt` defaults to 5 (/dev/bluebt, the bridge's kernel control and nodes, BT nubs); `bluebt=0` turns it off.

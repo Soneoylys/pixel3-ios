@@ -1,0 +1,66 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] blueline: bluegnss_mode= picks the DMS mode (online test)
+
+0268 asks DMS for low power (1). bluegnss_mode=0 asks for online
+instead, to see whether the modem now accepts ONLINE (cell4-7: always
+DEVICE_NOT_READY, before SMEM item 134 and MCFG).
+---
+--- a/bsd/dev/blueline_wifi.c
++++ b/bsd/dev/blueline_wifi.c
+@@ -2909,6 +2909,7 @@
+ 	uint64_t last_log;
+ 	struct { double lat, lon; float hunc, alt; uint64_t utc_ms; uint32_t status; bool valid; } fix;
+ 	uint32_t dms_node, dms_port, dms_tries, dms_mode, dms_polls, dms_last_ms;
++	uint32_t want_mode;	/* 0271: bluegnss_mode= (1 low power, default; 0 online) */
+ 	bool dms_seen, dms_set, lpm_restart;
+ } gn;
+ 
+@@ -2937,18 +2938,18 @@
+ static void
+ gnss_dms_set_lpm(void)
+ {
+-	uint8_t q[11] = { QMI_REQUEST, 0, 0, DMS_SET_OP_MODE, 0, 4, 0, 0x01, 1, 0, 1 };
++	uint8_t q[11] = { QMI_REQUEST, 0, 0, DMS_SET_OP_MODE, 0, 4, 0, 0x01, 1, 0, (uint8_t)gn.want_mode };
+ 	uint16_t txn = ++gn.txn;
+ 	memcpy(q + 1, &txn, 2);
+ 	int e = qrtr_send(Q_DATA, DMS_PORT, gn.dms_node, gn.dms_port, q, sizeof(q));
+-	printf("BLUELINE GNSS: > DMS set operating mode low power%s\n", e ? ": not sent" : "");
++	printf("BLUELINE GNSS: > DMS set operating mode %s%s\n", gn.want_mode ? "low power" : "online", e ? ": not sent" : "");
+ }
+ 
+ /* From the watcher (every ~5 ms): a DMS query every 5 s until the modem is in low power, for 10 min at most. */
+ static void
+ gnss_poll(uint32_t now_ms)
+ {
+-	if (!gn.dms_seen || gn.dms_mode == 1 || gn.dms_polls >= 120 || now_ms - gn.dms_last_ms < 5000u) {
++	if (!gn.dms_seen || gn.dms_mode == gn.want_mode || gn.dms_polls >= 120 || now_ms - gn.dms_last_ms < 5000u) {
+ 		return;
+ 	}
+ 	gn.dms_last_ms = now_ms;
+@@ -2995,13 +2996,13 @@
+ 	if (r[0] == 0) {
+ 		gn.dms_mode = mode;
+ 	}
+-	if (r[0] == 0 && mode == 1 && gn.started && !gn.lpm_restart) {	/* the session began before low power */
++	if (r[0] == 0 && mode == gn.want_mode && gn.started && !gn.lpm_restart) {	/* the session began before low power */
+ 		uint8_t b[8], sid = 1;
+ 		gn.lpm_restart = true;
+-		printf("BLUELINE GNSS: low power reached: restarting the session\n");
++		printf("BLUELINE GNSS: mode %u reached: restarting the session\n", mode);
+ 		gnss_send(LOC_STOP, b, gnss_tlv(b, 0x01, &sid, 1));
+ 	}
+-	if (r[0] == 0 && mode != 1 && (!gn.dms_set || gn.dms_polls % 6 == 5)) {	/* gps7: one request may not stick */
++	if (r[0] == 0 && mode != gn.want_mode && (!gn.dms_set || gn.dms_polls % 6 == 5)) {	/* gps7: one request may not stick */
+ 		gnss_dms_set_lpm();
+ 	}
+ }
+@@ -3043,6 +3044,9 @@
+ 		return;
+ 	}
+ 	if (service == DMS_SERVICE) {
++		gn.want_mode = 1;
++		(void)PE_parse_boot_argn("bluegnss_mode", &gn.want_mode, sizeof(gn.want_mode));
++		gn.want_mode = gn.want_mode ? 1 : 0;
+ 		gn.dms_node = node;
+ 		gn.dms_port = port;
+ 		gn.dms_seen = true;
