@@ -1668,6 +1668,9 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
 - gps9 (same kernel, 30 min boot): the same, for ~29 min after the restart: no timeout, no position, no NMEA,
   no SV indications. The engine runs but tracks nothing. Open: RF path (RF card init in low power), engine
   lock, NMEA/constellation config, assistance (XTRA).
+- 0269: LOC Get Engine Lock and Get NMEA Types after registering. gps10: lock 3 (network-initiated only; our
+  sessions are mobile-initiated), NMEA types 0x3f (GGA, RMC, GSV, GSA, VTG, PQXFI). Neither blocks; the session
+  again gives no NMEA at all, not even empty sentences, so the engine seems to run no fix cycles.
 
 **Bluetooth on by default (mem61, 0265).**
 - 0265: `bluebt` defaults to 5 (/dev/bluebt, the bridge's kernel control and nodes, BT nubs); `bluebt=0` turns it off.
