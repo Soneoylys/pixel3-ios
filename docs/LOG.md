@@ -1715,6 +1715,11 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   likely the same panic. fpc10 had the same shape with a waitq lock. 0283 does not fix it.
 - 0284: per-CPU breadcrumbs (last IRQ in/out, last SMC or FPC latch read, with time and thread), printed by the
   watchdog's panic hook, to name what cpu0 is stuck in.
+- fpc22 (0284): boots a-c 10/10 each; d panicked on the 10th (wait_while_equals32 timeout on cpu5). Breadcrumbs:
+  cpu0's last event was its timer interrupt (intid 19) returning 676 ms before; no interrupt after that, while
+  the FPC SMC kept resuming on cpu7. A CPU that stops taking its own timer is in TZ or stalled on a bus access.
+  Suspect: the FPC TA's QUP SPI in TZ vs the BT driver polling GENI UART6 on the same QUP wrapper 0.
+- 0285: breadcrumbs on BT's register reads/writes.
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
