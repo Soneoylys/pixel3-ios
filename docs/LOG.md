@@ -1667,6 +1667,13 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   no gatekeeper HAT was sent (authorize_enrol skipped on purpose), so nothing is stored; ios-redfin sees the same
   without its hw-auth chain. Sensor capture and the TA's enrol pipeline work. Remaining: HAT chain (gatekeeper TA),
   identify, then the iOS side (SweetMesa persona, relinked libBKDM1).
+- 0275: read-only RPMB relay (ios-redfin 1191 without its write mode). fpc5/fpc6: RPMB unit 16 MiB (65536 x 256 B),
+  rel_wr_count 32; counter read works (write counter 5264, nonce echoed); writes refused before the device. keymaster:
+  GET_VERSION km 4.0 / TA 4.164, SET_VERSION {0x207,4,5,4,5} (same payload as the stock libkeymasterdeviceutils) status
+  0, no RPMB write; GET_AUTH_TOKEN_KEY status -24. Gatekeeper VERIFY (0x1002, private uid, dummy handle; same layout
+  as the stock HAL, 0xa000 buffer) ends in an SError panic inside the SMC, twice. RPMB counter unchanged.
+- 0276: suspected cause: nothing votes the crypto engine's bus (BCM CE0). Linux qseecom (no-clock-support on
+  SDM845) votes crypto core 0 -> EBI around QSEE calls; /dev/pmem now votes CE0 before the first app call.
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the

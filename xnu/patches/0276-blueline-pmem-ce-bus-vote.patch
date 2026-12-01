@@ -1,0 +1,77 @@
+0276: /dev/pmem votes the crypto engine's bus (BCM CE0) before QSEE app calls.
+
+fpc5/fpc6: a gatekeeper VERIFY (keymaster 0x1002) ends in an SError ("Unhandled implementation specific error")
+while GET_VERSION / SET_VERSION / GET_AUTH_TOKEN_KEY return. Linux qseecom on SDM845 has qcom,no-clock-support but
+votes msm-bus qseecom-noc (crypto core 0 -> EBI) around QSEE calls; mainline qcom_scm votes MASTER_CRYPTO ->
+SLAVE_EBI1. Nothing here voted CE0. Voted once (x = y from bluepmem_ce_kbps, default 800000 kBps) before the first
+0x70/0x72 call and kept; bluepmem_ce_kbps=0 turns it off.
+
+--- a/bsd/dev/blueline_pmem.c
++++ b/bsd/dev/blueline_pmem.c
+@@ -46,7 +46,48 @@
+ extern void _disable_preemption(void);
+ extern void _enable_preemption(void);
+ void blueline_pmem_init(void);
++extern uint32_t blueline_cmddb_addr(const char *id);	/* blueline_touch.c */
++extern uint32_t blueline_cmddb_aux(const char *id, uint8_t *buf, uint32_t max);
++extern int blueline_rpmh_write(const uint32_t *addr, const uint32_t *data, int n);
+ 
++/*
++ * 0276: the crypto engine's bus vote. Linux qseecom on SDM845 (qcom,no-clock-support) votes msm-bus "qseecom-noc"
++ * (master 125 crypto core 0 -> slave 512 EBI) before QSEE calls; mainline qcom_scm votes MASTER_CRYPTO -> SLAVE_EBI1.
++ * On RPMh that is BCM CE0 (icc-sdm845 qxm_crypto, buswidth 8). Without it a TA that uses the CE (gatekeeper verify)
++ * ends in an SError. bluepmem_ce_kbps=N (default 800000, Linux's case 2 peak; 0 = no vote): CE0 is voted once
++ * before the first app call and kept.
++ */
++#define BCM_CMD(commit, valid, x, y) (((uint32_t)(commit) << 30) | ((uint32_t)(valid) << 29) | \
++	(((uint32_t)(x) & 0x3fffu) << 14) | ((uint32_t)(y) & 0x3fffu))
++static uint32_t pm_ce_kbps = 800000;
++static bool pm_ce_voted;
++
++static void
++pm_ce_vote(void)
++{
++	if (pm_ce_voted || !pm_ce_kbps) {
++		return;
++	}
++	pm_ce_voted = true;		/* one try */
++	uint8_t a[8] = { 0 };
++	uint32_t addr = blueline_cmddb_addr("CE0"), len = blueline_cmddb_aux("CE0", a, sizeof(a));
++	uint32_t unit = a[0] | (uint32_t)a[1] << 8 | (uint32_t)a[2] << 16 | (uint32_t)a[3] << 24;
++	uint32_t width = a[4] | (uint32_t)a[5] << 8;
++	if (!addr || len < 6 || !unit || !width) {
++		printf("BLUE PMEM: BCM CE0: addr %#x aux %u bytes: unusable, no crypto vote\n", addr, len);
++		return;
++	}
++	uint64_t v = ((uint64_t)pm_ce_kbps * width + 7) / 8;
++	v = (v * 1000 + unit - 1) / unit;
++	if (v > 0x3fff) {
++		v = 0x3fff;
++	}
++	uint32_t data = BCM_CMD(1, 1, v, v);
++	int err = blueline_rpmh_write(&addr, &data, 1);
++	printf("BLUE PMEM: BCM CE0 at %#x unit %u width %u: %u kBps -> %llu, cmd %#x: err %d\n", addr, unit, width,
++	    pm_ce_kbps, (unsigned long long)v, data, err);
++}
++
+ struct pmem_alloc {
+ 	uint64_t size;
+ 	uint64_t align;
+@@ -194,6 +235,9 @@
+ 	if (!pm_smc_ok(fn)) {
+ 		printf("BLUE PMEM: smc %#llx refused (not a QSEE call)\n", fn);
+ 		return EPERM;
++	}
++	if (fn >> 24 == 0x70 || fn >> 24 == 0x72) {	/* app / app-manager calls: the CE may be used */
++		pm_ce_vote();
+ 	}
+ 	/* every allocation to the point of coherency: TZ reads them by PA */
+ 	for (int i = 0; i < PMEM_LIST_MAX; i++) {
+@@ -333,6 +377,7 @@
+ 	if (!on) {
+ 		return;
+ 	}
++	PE_parse_boot_argn("bluepmem_ce_kbps", &pm_ce_kbps, sizeof(pm_ce_kbps));
+ 	int major = cdevsw_add(-1, &blueline_pmem_cdevsw);
+ 	if (major < 0) {
+ 		printf("BLUE PMEM: cdevsw_add failed (%d)\n", major);
