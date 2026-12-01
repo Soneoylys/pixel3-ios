@@ -263,7 +263,8 @@ This builds directly on other people's work:
   registration name.
 - [ios-redfin](https://github.com/DenialOfGravity/ios-redfin) (Pixel 5, MIT): the bluetoothd transport
   (kernel control, nubs, Skywalk privileges; 0257), the BlueTool stand-in (`tools/bt/bluetool.c`) and the HCI
-  compatibility rules in `btup --bridge`.
+  compatibility rules in `btup --bridge`; the QSEE client `tools/qsee` (qseeprobe, from `phone/qsee`) and the
+  `/dev/pmem` ioctl ABI (0273).
 - Linux (`gcc-sdm845.c`, `gpi.c`, `i2c-qcom-geni.c`, `cmd-db.c`, `rpmh-rsc.c`, `arm-smmu-qcom.c`, ath10k) and
   Google's Pixel 3 FTM5 driver, used as hardware references.
 
