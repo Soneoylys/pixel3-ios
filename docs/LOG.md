@@ -1674,6 +1674,13 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   as the stock HAL, 0xa000 buffer) ends in an SError panic inside the SMC, twice. RPMB counter unchanged.
 - 0276: suspected cause: nothing votes the crypto engine's bus (BCM CE0). Linux qseecom (no-clock-support on
   SDM845) votes crypto core 0 -> EBI around QSEE calls; /dev/pmem now votes CE0 before the first app call.
+- fpc7: CE0 voted (max level, err 0); same panic. 0277 prints the details: ESR 0xbe000011 (EC 0x2f SError) taken
+  in FlushPoC_DcacheRegion, i.e. pm_smc's flush of every allocation after the call (ios-redfin's pmem has no such
+  flush). 0278 drops it (pread/pwrite already maintain the bytes they touch).
+- fpc9 (0278): no panic. Gatekeeper VERIFY (dummy handle) runs: 4 RPMB listener requests, authenticated reads of
+  blocks 1040-1087 (34 + 14 frames), then a 2-frame authenticated write (the failure record, written before the
+  password is checked), refused by the read-only relay; verify returns -30, RPMB write counter unchanged (5264).
+  So every gatekeeper verify, and with it every enrol HAT, needs RPMB writes.
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
