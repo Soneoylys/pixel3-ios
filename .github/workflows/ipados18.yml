@@ -82,6 +82,23 @@ jobs:
           test "$root/$dsc/dyld_shared_cache_arm64" -ef \
                "$root/private/preboot/Cryptexes/OS/$dsc/dyld_shared_cache_arm64"
           test "$(plutil -extract ProductBuildVersion raw "$root/System/Library/CoreServices/SystemVersion.plist")" = 22H390
+          python3 - "$root/private/var/preferences/SystemConfiguration/preferences.plist" <<'PY'
+          import plistlib
+          import sys
+
+          with open(sys.argv[1], 'rb') as file:
+              prefs = plistlib.load(file)
+          active_set = prefs['CurrentSet'].split('/')[-1]
+          network = prefs['Sets'][active_set]['Network']
+          service, = network['Global']['IPv4']['ServiceOrder']
+          assert network['Service'][service]['__LINK__'] == f'/NetworkServices/{service}'
+          wifi = prefs['NetworkServices'][service]
+          assert wifi['Interface']['DeviceName'] == 'en0'
+          assert wifi['Interface']['Hardware'] == 'AirPort'
+          assert wifi['IPv4']['ConfigMethod'] == 'DHCP'
+          assert wifi['IPv6']['ConfigMethod'] == 'Automatic'
+          assert 'System' not in prefs
+          PY
 
   darwin24:
     name: Build the Darwin 24 Blueline kernel

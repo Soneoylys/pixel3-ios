@@ -205,6 +205,9 @@ WLFW, radio and en0/Apple80211 services. Supply the Pixel vendor firmware
 with `--wlan-fw DIR` when generating the donor ADT. The upstream radio
 arguments are `bluewifi=6 bluewifi_step=4 bluewifi_watch=0`. The firmware
 path and iPadOS 18 Settings integration are pending device verification.
+The fresh root uses upstream's `configd-prefs.py` to seed the `en0` Wi-Fi
+service with IPv4 DHCP and automatic IPv6. The seed preserves an existing
+preferences file and leaves host naming to iPadOS.
 Upstream patch 0266 also provides an opt-in GNSS diagnostic over the same
 modem and QRTR transport. `bluegnss=1` with `bluewifi=6 bluewifi_step=4`
 requests a standalone QMI LOC session and reports acquisition status without

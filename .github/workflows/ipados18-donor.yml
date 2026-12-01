@@ -9,6 +9,7 @@ on:
       - audio/redwood-hal/**
       - gpu/mesa-ios/**
       - gpu/metal/**
+      - tools/configd-prefs.py
       - tools/ipados18-donor.py
       - tools/ipados18-root-drivers.py
       - tools/mkiosroot.sh
@@ -79,6 +80,9 @@ jobs:
             test "$(stat -f '%u:%g' "$root/private/var/$directory")" = 501:501
           done
           test "$(stat -f '%u:%g' "$root/private/var/db")" = 0:0
+          prefs="$root/private/var/preferences/SystemConfiguration/preferences.plist"
+          plutil -lint "$prefs"
+          test "$(stat -f '%u:%g' "$prefs")" = 0:0
           for cache in "$root/private/preboot/Cryptexes/OS/$dsc"/dyld_shared_cache_arm64*; do
             test "$cache" -ef "$root/$dsc/${cache##*/}"
           done

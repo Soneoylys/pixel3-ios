@@ -145,8 +145,20 @@ EOF
 	if [[ -x $here/iosroot-tweaks.py ]]; then
 		python3 "$here/iosroot-tweaks.py" "$root"
 	fi
-elif [[ -n $graphics ]]; then
-	python3 "$here/ipados18-root-drivers.py" "$root" "$graphics" "$speaker"
+else
+	# Give configd the upstream DHCP service for the port's en0 on first boot.
+	network_prefs=$root/private/var/preferences/SystemConfiguration
+	for directory in "$root/private" "$root/private/var" "$root/private/var/preferences" "$network_prefs"; do
+		[[ ! -L $directory ]] || { echo "unexpected preferences symlink: $directory" >&2; exit 1; }
+	done
+	(
+		umask 022
+		mkdir -p "$network_prefs"
+		python3 "$here/configd-prefs.py" --seed "$network_prefs/preferences.plist"
+	)
+	if [[ -n $graphics ]]; then
+		python3 "$here/ipados18-root-drivers.py" "$root" "$graphics" "$speaker"
+	fi
 fi
 
 df -h "$root"
