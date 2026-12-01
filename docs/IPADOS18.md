@@ -134,6 +134,15 @@ image expands to the assembled HFS+ volume. Download the two encrypted
 artifacts and decrypt and decompress them to `boot.img` and `userdata.img`.
 The complete userdata image replaces existing userdata when flashed.
 
+Once the matching 22H390 userdata is installed, use
+`ipados18-boot-<public-recipient>-<short-commit>` for kernel-only iterations.
+That tag builds the kernel and packs and verifies the stock-DTB `boot.img`. Use the
+existing userdata when the donor build, root layout and installed graphics
+and audio interfaces are compatible with the kernel. A RAM boot with
+`fastboot boot boot.img` leaves the installed boot image and userdata in
+place. Build a new pair for a donor change or an incompatible root or
+userspace driver change.
+
 ```sh
 p2-shim/test/run-qemu.sh
 p2-shim/test/run-qemu.sh 'testkernel ok' ipados18

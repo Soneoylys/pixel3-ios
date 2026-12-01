@@ -3,7 +3,7 @@ name: iPadOS 18 bring-up
 on:
   push:
     branches: [codex/ipados18]
-    tags: [ipados18-export-age1*]
+    tags: [ipados18-export-age1*, ipados18-boot-age1*]
   workflow_dispatch:
 
 permissions:
@@ -19,6 +19,7 @@ env:
 jobs:
   speaker-hal:
     name: Build the RedwoodAudio HAL
+    if: ${{ !startsWith(github.ref, 'refs/tags/ipados18-boot-') }}
     runs-on: macos-15-intel
     timeout-minutes: 10
     steps:
@@ -37,6 +38,7 @@ jobs:
           if-no-files-found: error
 
   shim:
+    if: ${{ !startsWith(github.ref, 'refs/tags/ipados18-boot-') }}
     runs-on: macos-15-intel
     timeout-minutes: 25
     env:
@@ -57,6 +59,7 @@ jobs:
 
   root-layout:
     name: Check the iPadOS 18 root image layout
+    if: ${{ !startsWith(github.ref, 'refs/tags/ipados18-boot-') }}
     runs-on: macos-15-intel
     timeout-minutes: 15
     steps:
@@ -407,12 +410,14 @@ jobs:
           PY
           shasum -a 256 "$build/baseline-boot.img" p2-shim/out/shim.img
       - name: Encrypt the verified boot image
-        if: startsWith(github.ref, 'refs/tags/ipados18-export-')
+        if: startsWith(github.ref, 'refs/tags/ipados18-export-') || startsWith(github.ref, 'refs/tags/ipados18-boot-')
         run: |
+          recipient="${GITHUB_REF_NAME#ipados18-}"
+          recipient="${recipient#*-}"
           bash tools/seal-ipados18-image.sh p2-shim/out/shim.img "$RUNNER_TEMP/boot.img.gz.age" \
-            "${GITHUB_REF_NAME#ipados18-export-}"
+            "${recipient%%-*}"
       - uses: actions/upload-artifact@v4
-        if: startsWith(github.ref, 'refs/tags/ipados18-export-')
+        if: startsWith(github.ref, 'refs/tags/ipados18-export-') || startsWith(github.ref, 'refs/tags/ipados18-boot-')
         with:
           name: blueline-22H390-boot
           path: ${{ runner.temp }}/boot.img.gz.age
