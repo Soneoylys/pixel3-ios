@@ -1640,6 +1640,30 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   then segment 840's ack reported failure. The controller holds CTS past 100 ms during the unacked segments; the
   timed-out write was cancelled mid-packet. 0264: /dev/bluebt writes wait up to 2 s. mem60: no TX timeout.
 
+**GNSS over QMI LOC (gps1-2, 0266).**
+- The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
+  kernel QRTR stack a LOC client on port 0x30: Register Events (position, satellites, NMEA, time request, engine and
+  session state), Set Operation Mode standalone, Start (session 1, periodic, 1 s). Ids and TLVs from libqmi's
+  qmi-service-loc.json. Logs carry status, counts and uncertainty, never a position.
+- gps1: all three requests answered with success; session started, the engine asked for time, engine off, then on.
+  No further indications within the minute the boot ran.
+- 0266 answers the time request with Inject UTC Time (kernel clock, 5 s uncertainty). gps2 (6 min): time injected
+  (status 0); after ~4 min one position report with status 3 (timeout), 0 satellites used, then the session restarted.
+  No NMEA or satellite-info indications at all. TIMEOUT, not PHONE_OFFLINE, so the engine ran but heard nothing.
+- Open: the phone sat indoors; the modem also boots OFFLINE (see cell8) and may keep the GNSS RF off. A test near a
+  window or outside separates the two.
+
+**Bluetooth on by default (mem61, 0265).**
+- 0265: `bluebt` defaults to 5 (/dev/bluebt, the bridge's kernel control and nodes, BT nubs); `bluebt=0` turns it off.
+- `tools/iosroot-tweaks.py` keeps bluetoothd, BlueTool, bluetoothuserd and the BTServer jobs (were in DENY), sets
+  bluetoothd's transport and the BlueTool stand-in, adds the com.blueline.btup job, and installs btup, bluetool and the
+  WCN3990 firmware (work/fw/bt, not in git) when present. `launchd-build.py` and `remigrate-push.sh` use the same code;
+  `--bluetooth` is now a no-op. launchd-build's output is byte-identical to the launchd-wp.plist test boots used.
+- mem61, no `bluebt=` boot-arg: rampatch + NVM in 1.2 s, BD_ADDR set, bluetoothd initialises the controller.
+- BTAudioHALPlugin.driver stays in HAL.disabled until Bluetooth audio is worked on.
+- kernel_task uses ~0.9 cores at idle with or without Bluetooth (mem61 vs mem62 `bluebt=0`), so not from BT. On the
+  phone the plugin is in HAL and mediaserverd stays idle with bluetoothd running.
+
 **Settings > Wallpaper current previews (mem46-56, 0263).**
 - Astronomy (AegirPoster): without Metal it crash-loops every boot (`-[__NSArrayM insertObject:atIndex:]: object
   cannot be nil`, nil device); with BlueMetal it starts but passes the 200 MB InactiveSoft limit and its held prewarm

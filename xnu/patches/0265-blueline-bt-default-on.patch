@@ -1,0 +1,42 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] blueline: Bluetooth on by default (bluebt=5 unless given)
+
+With 0264 the rampatch download is reliable and the controller gets its
+own address (mem60). bluebt now defaults to 5: /dev/bluebt (0256), the
+kernel control and nodes for bluetoothd (0257) and the BT nubs. bluebt=0
+turns it all off. The root needs the jobs and tools from
+iosroot-tweaks.py's bluetooth step (or launchd-build.py).
+---
+--- a/iokit/Kernel/arm/BlueBTNub.cpp
++++ b/iokit/Kernel/arm/BlueBTNub.cpp
+@@ -203,7 +203,7 @@
+ void
+ SweetBTNubStart(void)
+ {
+-	uint32_t bt = 0, which;
++	uint32_t bt = 5, which;	/* on unless bluebt=0 (0265) */
+ 	PE_parse_boot_argn("bluebt", &bt, sizeof(bt));
+ 	which = (bt & 4) ? 7 : 0;
+ 	PE_parse_boot_argn("bluebtnub", &which, sizeof(which));
+--- a/bsd/dev/blueline_btbridge.c
++++ b/bsd/dev/blueline_btbridge.c
+@@ -315,7 +315,7 @@
+ void
+ blueline_btbridge_init(void)
+ {
+-	uint32_t bt = 0, on;
++	uint32_t bt = 5, on;	/* on unless bluebt=0 (0265) */
+ 	PE_parse_boot_argn("bluebt", &bt, sizeof(bt));
+ 	on = (bt & 4) ? 1 : 0;
+ 	PE_parse_boot_argn("bluebtbr", &on, sizeof(on));        /* 3: nodes only, no kernel control */
+--- a/bsd/dev/blueline_bt.c
++++ b/bsd/dev/blueline_bt.c
+@@ -775,7 +775,7 @@
+ void
+ blueline_bt_init(void)
+ {
+-	int enabled = 0;
++	int enabled = 5;	/* /dev/bluebt and the bridge unless bluebt=0 (0265) */
+ 	thread_t thread;
+ 	(void)PE_parse_boot_argn("bluebt", &enabled, sizeof(enabled));
+ 	if (!enabled) {
