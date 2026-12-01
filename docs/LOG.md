@@ -1726,6 +1726,10 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
 - 0286: the panic hook samples the other cores' PCs via CoreSight external debug (EDPCSR + EDVIDSR: Secure or
   Non-secure, EL), debug blocks at 0x07010000 + n * 0x100000. Secure / prohibited = TrustZone; a kernel PC names
   the stuck code.
+- fpc24 (0286): boot a hung after 4 sensor-inits with no panic at all: the ring stops, the watchdog bites 30 s
+  later. Nothing spun on a cpu0 lock this time, so nothing panicked.
+- 0287: in hw mode the cross-CPU checker also runs (last CPU); it panics when cpu0 (the pet timer's CPU) took no
+  timer interrupt for 3 s (bluewdt_watch=ms), so the hook always runs.
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
