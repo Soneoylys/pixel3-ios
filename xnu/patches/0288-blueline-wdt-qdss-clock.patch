@@ -2,11 +2,11 @@
 debug CIDR reads back as CoreSight.
 
 fpc25a (0287): the cross-CPU check fired (cpu0 took no timer interrupt for 3.75 s; its last breadcrumb was its
-timer interrupt returning), but the panic hook's first EDPCSR-block read stalled: no QDSS clock. 20 s after
+timer interrupt returning), but the panic hook's first EDPCSR-block read stalled: no QDSS clock. 3 s after
 arming, a thread sends "{class: clock, res: qdss, val: 1}" and reads cpu7's debug CIDR (0xb105900d); the hook
 samples only then.
 --- a/bsd/dev/blueline_wdt.c	2026-12-01 22:00:08
-+++ b/bsd/dev/blueline_wdt.c	2026-12-01 22:01:16
++++ b/bsd/dev/blueline_wdt.c	2026-12-01 22:08:38
 @@ -164,6 +164,9 @@
  static int bw_watch_ms = 3000;		/* 0287: bluewdt_watch=MS (0 off): hw mode's cross-CPU check of the pet timer */
  static uint64_t bw_watch_abs;
@@ -23,13 +23,13 @@ samples only then.
  
 +/*
 + * 0288: the CPU debug APB needs the QDSS clock (Linux qcom_aoss: "{class: clock, res: qdss, val: 1}" to AOP);
-+ * fpc25a's panic-time EDPCSR read stalled without it. 20 s after arming: vote, then read the last core's
++ * fpc25a's panic-time EDPCSR read stalled without it. 3 s after arming: vote, then read the last core's
 + * debug CIDR (CoreSight debug = 0xb105900d) before the panic hook may use the block.
 + */
 +static void
 +bw_dbg_thread(__unused void *arg, __unused wait_result_t wr)
 +{
-+	bw_sleep(20);
++	bw_sleep(3);	/* the FPC steps start about 11 s into the boot */
 +	int e = blueline_qmp_send("{class: clock, res: qdss, val: 1}");
 +	uint32_t cid = 0;
 +	if (e == 0 && bw_dbg[7]) {
