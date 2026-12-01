@@ -1,0 +1,53 @@
+0280: /dev/pmem SMC resumes are preemptible; each call logs its resume count and duration.
+
+pm_smc looped over QCOM_SCM_INTERRUPTED resumes with preemption disabled for the whole call. The FPC TA's
+sensor-init runs long (its reset/self-test raises 60+ FPC IRQs), and in fpc11/fpc14 the USB link and the live log
+went silent mid-call (fpc10: waitq lock timeout panic). Preemption is now off only around each single SMC, as in
+Linux's qcom_scm retry loop.
+
+--- a/bsd/dev/blueline_pmem.c
++++ b/bsd/dev/blueline_pmem.c
+@@ -35,6 +35,7 @@
+ #include <sys/uio.h>
+ #include <miscfs/devfs/devfs.h>
+ #include <kern/locks.h>
++#include <kern/clock.h>
+ #include <machine/machine_routines.h>
+ #include <arm/caches_internal.h>
+ #include <vm/pmap.h>
+@@ -245,11 +246,18 @@
+ 	 * took an SError in FlushPoC_DcacheRegion (fpc8): TZ holds some buffers (listener shared buffers) while an
+ 	 * app waits on a listener, and HLOS must not touch them then.
+ 	 */
++	/*
++	 * 0280: preemption is off only for each single SMC. Between QCOM_SCM_INTERRUPTED resumes the thread may be
++	 * preempted, as in Linux's qcom_scm retry loop: a long TA call (FPC sensor-init: fpc11/fpc14) spun here with
++	 * preemption off for seconds and starved that CPU (USB link and log went silent).
++	 */
+ 	memcpy(x, s->x, sizeof(x));
+-	_disable_preemption();
++	uint64_t t0 = mach_absolute_time();
+ 	for (;;) {
++		_disable_preemption();
+ 		pm_smc_once(x);
+-		if (x[0] != 1 || resumes >= 100000) {	/* QCOM_SCM_INTERRUPTED */
++		_enable_preemption();
++		if (x[0] != 1 || resumes >= 1000000) {	/* QCOM_SCM_INTERRUPTED */
+ 			break;
+ 		}
+ 		uint64_t a6 = x[6];
+@@ -258,10 +266,11 @@
+ 		x[6] = a6;
+ 		resumes++;
+ 	}
+-	_enable_preemption();
++	uint64_t ns;
++	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+ 	memcpy(s->x, x, 4 * sizeof(uint64_t));
+-	printf("BLUE PMEM: smc %#llx -> %#llx %#llx %#llx %#llx%s\n", fn, x[0], x[1], x[2], x[3],
+-	    resumes ? " (resumed)" : "");
++	printf("BLUE PMEM: smc %#llx -> %#llx %#llx %#llx %#llx (%u resumes, %llu ms)\n", fn, x[0], x[1], x[2], x[3],
++	    resumes, ns / 1000000);
+ 	return 0;
+ }
+ 

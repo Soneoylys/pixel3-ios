@@ -1681,6 +1681,17 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   blocks 1040-1087 (34 + 14 frames), then a 2-frame authenticated write (the failure record, written before the
   password is checked), refused by the read-only relay; verify returns -30, RPMB write counter unchanged (5264).
   So every gatekeeper verify, and with it every enrol HAT, needs RPMB writes.
+- 0279 (owner's go, 2026-12-01, docs/AGENTS.md): `kern.sweet_rpmb=2` relays TrustZone-built authenticated writes
+  only when every frame's range lies in blocks 1040-1087; key programming refused at every mode.
+- fpc10: gatekeeper ENROLL of the private uid 0x7e000001 works (2 x 2-frame writes, handle 58 bytes, SID stored
+  under /var/local/tz/gk); VERIFY writes its 2 records, then returns -24. Write counter 5264 -> 5268.
+- The keymaster TA (read-only copy of keymaster_b, work/fw/km) logs "HMAC Key sharing parameters are not yet done":
+  KM4 signs auth tokens only after the HMAC agreement keystore runs at boot. qseeprobe `km-hmac`: GET 0x20e /
+  COMPUTE 0x20f (libqtikeymaster4 0xf81c / 0xfa48) both return 0. `km-configure` (0x116, OS 150000 / patch
+  202611) returns -38, after which GET_AUTH_TOKEN_KEY and VERIFY return -1000 until reboot.
+- FPC sensor-init (fpc10/11/14): the SMC runs long (60+ FPC IRQs from the sensor reset) and the USB link and live
+  log stop mid-call (fpc10: waitq lock timeout panic); the CE vote is not the cause (fpc14, `bluepmem_ce_kbps=0`).
+  pm_smc held preemption off across every INTERRUPTED resume; 0280 disables it only around each SMC (as Linux).
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
