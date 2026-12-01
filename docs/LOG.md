@@ -1659,7 +1659,12 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   `bluemodemsmem=0` skips it.
 - 0268: DMS operating mode logged. gps4: DEVICE_NOT_READY first, then mode 5 (shutting down), no offline reason.
   Nothing on our side sets a mode (Android's RIL does). gps5: Set Operating Mode low power answered success, mode
-  stays 5; GNSS unchanged. Next: why the modem sits in "shutting down".
+  stays 5; GNSS unchanged.
+- gps6: MCFG files served over TFTP in GNSS boots too (`phonetest.sh`: `bluegnss=1` adds `--modem-fs`). The mode
+  reached 1 (low power) after a second request, after the session had started; the session timed out as before.
+- 0268 final: the watcher asks DMS every 5 s until low power, repeats the request every 30 s, then stops and restarts
+  the LOC session. gps8: low power reached, session restarted (status 4 for the stopped one); the new session ran
+  for 9 min with no timeout and no NMEA or SV indications (in mode 5 sessions timed out at ~4 min).
 
 **Bluetooth on by default (mem61, 0265).**
 - 0265: `bluebt` defaults to 5 (/dev/bluebt, the bridge's kernel control and nodes, BT nubs); `bluebt=0` turns it off.
