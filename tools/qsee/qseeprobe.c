@@ -83,7 +83,7 @@ static int cmd_version(void)
 
 static int cmd_lookup(int n, char **names)
 {
-	static char *def[] = { "keymaster64", "cmnlib64", "fpctzappfingerprint" };
+	static char *def[] = { "keymaster64", "cmnlib64", QSEE_FPC_REGNAME };
 	if (!n)
 		n = 3, names = def;
 	buf_pa = dryrun ? 0xdead0000ull : pm_alloc(4096, 4096);	/* zeroed, contiguous */

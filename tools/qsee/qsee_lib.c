@@ -360,7 +360,7 @@ int check_appid(uint32_t appid)
 	const char *name = getenv("QSEE_APP");
 	uint32_t id = 0, km = 0;
 	if (!name || !*name)
-		name = "fpctzappfingerprint";
+		name = QSEE_FPC_REGNAME;
 	if (dryrun)
 		return 0;
 	if (!lookup_name("keymaster64", &km) && km == appid) {
@@ -379,6 +379,11 @@ int check_appid(uint32_t appid)
 }
 
 int qsee_load_lib;
+
+const char *qsee_reg_name(const char *file)
+{
+	return strcmp(file, "fpctzappfingerprint") ? file : QSEE_FPC_REGNAME;
+}
 
 int cmd_load(const char *name, const char *dir)
 {
@@ -418,7 +423,7 @@ int cmd_load(const char *name, const char *dir)
 		free(seg);
 	}
 	say("load %s: ELF64, %u segments, mdt_len %#zx, img_len %#zx (%zu)", name, phnum, mdt_len, total, total);
-	int lr = qsee_load_lib ? 1 : lookup_name(name, &id);
+	int lr = qsee_load_lib ? 1 : lookup_name(qsee_reg_name(name), &id);
 	if (lr == 0 && !dryrun) {
 		say("load %s: already LOADED as app id %u, not loading again", name, id);
 		return 0;
@@ -454,7 +459,7 @@ int cmd_load(const char *name, const char *dir)
 		rc = n_seen ? 4 : 2;
 	}
 	print_seen();
-	if (n_seen && !dryrun && !qsee_load_lib && !lookup_name(name, &id)) {
+	if (n_seen && !dryrun && !qsee_load_lib && !lookup_name(qsee_reg_name(name), &id)) {
 		/* Linux unloads after a failed incomplete-cmd round; so do we */
 		say("load %s: loaded as %u after a listener abort: shutting it down", name, id);
 		uint64_t y[8] = { QSEE_SMC_APP_SHUTDOWN, QSEE_ARGS_APP_SHUTDOWN, id };

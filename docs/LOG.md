@@ -1651,6 +1651,14 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
 - fpc1: QSEE version 5.0.0 (0x1400000), whitelist feature 0x401000; keymaster64 loaded as app 1 (by the
   bootloader); cmnlib64 loads (result 0); `fpctzappfingerprint` APP_START succeeds as app id 2. A later lookup
   by that name says not loaded: the app's registered name differs, or it exited.
+- 0274 (`kern.sweet_fpc`): redfin's FPC GPIO control on gpio7/gpio121 with the same sysctl names; the irq pin's
+  interrupt stays disabled, a thread polls its raw edge latch every 2 ms. qseeprobe `fpc-gpio N`, and leading
+  `QSEE_*=` words as environment (bluesh run passes none).
+- fpc2: reset done (irq line high after reset, as stock). The TA registers as `fingerprint` (qseeprobe maps the
+  file name to it now). get_build_info (g12/1) returns the TA's git hash `575ddab5b91efea67ee1d200fc813ff2`
+  (the 2018 TA puts the string at +0xc; redfin's parser expects +0x14). sensor-init g10/0 and g10/5: TA status
+  0, 85 irq edges during init: the sensor answers the TA over SPI. Unload clean. redfin's command groups
+  (g10 sensor, g12 info) fit this TA.
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the

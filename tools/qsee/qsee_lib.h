@@ -32,7 +32,10 @@ int bridge_create(void);
 int bridge_delete(void);
 int lookup_one(const char *name);	/* in the page at buf_pa: 0 loaded, 1 not, 2 error, 3 stop */
 int lookup_name(const char *name, uint32_t *id);	/* the same in its own page */
-int check_appid(uint32_t appid);	/* 0 iff appid is QSEE_APP's (default fpctzappfingerprint) and not keymaster64 */
+/* pixel3-ios: the Pixel 3 (SDM845, SW23.3) FPC TA file fpctzappfingerprint registers in QSEE as "fingerprint" (fpc2) */
+#define QSEE_FPC_REGNAME "fingerprint"
+const char *qsee_reg_name(const char *file);	/* the QSEE name an app file registers as */
+int check_appid(uint32_t appid);	/* 0 iff appid is QSEE_APP's (default QSEE_FPC_REGNAME) and not keymaster64 */
 int cmd_load(const char *name, const char *dir);
 extern int qsee_load_lib;		/* pixel3-ios: cmd_load issues LOAD_SERVICES_IMAGE (cmnlib64), no lookup */	/* DIR/NAME.mdt + .bNN; 0 ok/already loaded, 2 error, 4 listener */
 int qsee_unload(uint32_t appid);	/* TZ_OS_APP_SHUTDOWN, no guard (callers check_appid() first); 0 ok */
