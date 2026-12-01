@@ -3,6 +3,7 @@ name: iPadOS 18 bring-up
 on:
   push:
     branches: [codex/ipados18]
+    tags: [ipados18-export-age1*]
   workflow_dispatch:
 
 permissions:
@@ -405,3 +406,16 @@ jobs:
           print("Verified the stock boot image with donor providers, trust caches and writable startup arguments")
           PY
           shasum -a 256 "$build/baseline-boot.img" p2-shim/out/shim.img
+      - name: Encrypt the verified boot image
+        if: startsWith(github.ref, 'refs/tags/ipados18-export-')
+        run: |
+          bash tools/seal-ipados18-image.sh p2-shim/out/shim.img "$RUNNER_TEMP/boot.img.gz.age" \
+            "${GITHUB_REF_NAME#ipados18-export-}"
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/ipados18-export-')
+        with:
+          name: blueline-22H390-boot
+          path: ${{ runner.temp }}/boot.img.gz.age
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error

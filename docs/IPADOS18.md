@@ -124,6 +124,16 @@ journaled HFS+ volume writable for `/private/var`. The donor job checks
 the `/var` and `/tmp` links and the original mobile preference ownership
 after reopening the root image.
 
+## Export a matching flash image pair
+
+Push a tag named `ipados18-export-` followed by an `age` X25519 public
+recipient. The tag runs both workflows on the same commit. Keep the private
+key on the machine that will receive the images. CI rechecks
+the boot image with both stock DTBs and verifies that the sparse userdata
+image expands to the assembled HFS+ volume. Download the two encrypted
+artifacts and decrypt and decompress them to `boot.img` and `userdata.img`.
+The complete userdata image replaces existing userdata when flashed.
+
 ```sh
 p2-shim/test/run-qemu.sh
 p2-shim/test/run-qemu.sh 'testkernel ok' ipados18

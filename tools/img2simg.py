@@ -15,6 +15,7 @@ RAW (0xCAC1) followed by its blocks, FILL (0xCAC2) followed by a 4-byte
 fill value.
 """
 import argparse
+import hashlib
 import os
 import struct
 import sys
@@ -59,10 +60,53 @@ def convert(src, dst, bs):
     print('%s: %d blocks of %d, %d chunks, %d bytes' % (dst, total, bs, chunks, os.path.getsize(dst)))
 
 
+def expanded_sha256(path):
+    digest = hashlib.sha256()
+    zeros = bytes(1024 * 1024)
+    with open(path, 'rb') as source:
+        header = struct.unpack('<IHHHHIIII', source.read(28))
+        magic, major, minor, header_size, chunk_size, block, blocks, count, _ = header
+        if ((magic, major, minor, header_size, chunk_size) != (0xED26FF3A, 1, 0, 28, 12)
+                or not block or block % 4):
+            raise ValueError('unexpected Android sparse header')
+        expanded_blocks = 0
+        for _ in range(count):
+            kind, _, length, total = struct.unpack('<HHII', source.read(12))
+            expanded_blocks += length
+            if not length or expanded_blocks > blocks:
+                raise ValueError('invalid sparse chunk block count')
+            remaining = length * block
+            if kind == FILL and total == 16 and source.read(4) == bytes(4):
+                while remaining:
+                    amount = min(remaining, len(zeros))
+                    digest.update(zeros[:amount])
+                    remaining -= amount
+            elif kind == RAW and total == 12 + remaining:
+                while remaining:
+                    data = source.read(min(remaining, len(zeros)))
+                    if not data:
+                        raise ValueError('truncated raw sparse chunk')
+                    digest.update(data)
+                    remaining -= len(data)
+            else:
+                raise ValueError('unsupported sparse chunk or invalid length')
+        if expanded_blocks != blocks or source.read(1):
+            raise ValueError('sparse image length does not match its header')
+    return digest.hexdigest()
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('raw')
     ap.add_argument('out')
     ap.add_argument('--block', type=int, default=4096)
+    ap.add_argument('--verify-sha256', help='compare the expanded sparse data with this raw image SHA-256')
     a = ap.parse_args()
     convert(a.raw, a.out, a.block)
+    if a.verify_sha256 is not None:
+        try:
+            if expanded_sha256(a.out) != a.verify_sha256.lower():
+                raise ValueError('expanded sparse image does not match the raw image SHA-256')
+        except (ValueError, struct.error) as error:
+            ap.exit(1, f'{error}\n')
+        print(f'Verified expanded sparse SHA-256 {a.verify_sha256.lower()}')
