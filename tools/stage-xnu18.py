@@ -774,7 +774,7 @@ def stage_wifi(tree):
     anchor = '\t\treturn;\n\t}\n\tif (!qmi_parse(d, n, &m) || m.type != QMI_REQUEST) {'
     edit(tree, wifi, anchor, additions(dispatch) + anchor)
     dispatch, poll = apply(tree, board, '0268', {wifi: (5, 6)})[wifi]
-    anchor = '\tif (!qmi_parse(d, n, &m) || m.type != QMI_REQUEST) {'
+    # 0268 closes the LOC branch and borrows its original return for DMS.
     edit(tree, wifi, anchor, additions(dispatch) + anchor)
     anchor = '\t\tif (gl.up) {\n\t\t\tlink_poll();\n'
     edit(tree, wifi, anchor, anchor + additions(poll))
