@@ -1739,6 +1739,9 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   check fired; every core's debug block answers (CIDR 0xb105900d; cpu0 powered, not halted), but EDDEVID = 0
   and EDPCSR = 0: no PC sampling in the debug block on these v8.2 cores.
 - 0289: sample PMPCSR in the PMU block (core +0x30000) instead.
+- fpc28a (0289): hung in sensor-init 8. The PMU blocks answer (CIDR ok, PMDEVID 1 = PC sampling present) but
+  PMPCSR reads 0xffffffff (prohibited) on every core, the healthy ones too: non-invasive debug is fused off on this
+  production phone. No external view of cpu0's PC. Next: differential runs (bluepmem_cpu=0 pins the FPC SMCs to cpu0).
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
