@@ -1665,6 +1665,9 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
 - 0268 final: the watcher asks DMS every 5 s until low power, repeats the request every 30 s, then stops and restarts
   the LOC session. gps8: low power reached, session restarted (status 4 for the stopped one); the new session ran
   for 9 min with no timeout and no NMEA or SV indications (in mode 5 sessions timed out at ~4 min).
+- gps9 (same kernel, 30 min boot): the same, for ~29 min after the restart: no timeout, no position, no NMEA,
+  no SV indications. The engine runs but tracks nothing. Open: RF path (RF card init in low power), engine
+  lock, NMEA/constellation config, assistance (XTRA).
 
 **Bluetooth on by default (mem61, 0265).**
 - 0265: `bluebt` defaults to 5 (/dev/bluebt, the bridge's kernel control and nodes, BT nubs); `bluebt=0` turns it off.
