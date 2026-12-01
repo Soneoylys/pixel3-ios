@@ -1132,6 +1132,8 @@ static int km_cmd_allowed(uint32_t cmd, uint32_t uid)
 		return 1;
 	if (cmd == 0x207 && uid == 0x207)	/* SET_VERSION: only the stock KeymasterUtils payload (cmd_km_setversion) */
 		return 1;
+	if (cmd == 0x116 && uid == 0x116)	/* pixel3-ios: KM4 CONFIGURE (OS version + patch level, RAM only; cmd_km_configure) */
+		return 1;
 	if (cmd == 0x1001 && uid == GK_UID && gk_writes_allowed)	/* phase 3: enroll of the private uid only */
 		return 1;
 	return 0;	/* 0x1001 other uids, 0x1003 delete_user, 0x1004 / 0x21004 delete_all, all 0x2xxxx CBOR: never */
@@ -1434,6 +1436,33 @@ static int cmd_km_setversion(void)
 	return write_attempts ? 6 : rc ? 2 : (int)g32(rsp) ? 5 : 0;
 }
 
+
+/*
+ * pixel3-ios: KM4 configure (libqtikeymaster4 KeymasterHalDevice::configure @0xb788): {0x116, params_off 12, count}
+ * then keymaster_key_param_t serialised 12 bytes each {tag, value}; rsp at the end of the request. Android's keystore
+ * sends it once per boot with ro.build.version.release / security_patch; until then a KM4 TA may refuse auth-token work.
+ */
+static int cmd_km_configure(uint32_t osver, uint32_t patch)
+{
+	uint32_t km;
+	int mode = sysctl_int("kern.sweet_rpmb");
+	if (mode != 1) {
+		lg("REFUSED: km-configure runs with kern.sweet_rpmb = 1 (writes refused), now %d", mode);
+		return 2;
+	}
+	if (km_appid(&km) || listeners_cmd_begin())
+		return 2;
+	uint8_t req[36] = { 0 }, rsp[0x20] = { 0 };
+	put_u32(req, 0x116), put_u32(req + 4, 12), put_u32(req + 8, 2);
+	put_u32(req + 12, 0x300002C1u), put_u32(req + 16, osver);	/* KM_TAG_OS_VERSION */
+	put_u32(req + 24, 0x300002C2u), put_u32(req + 28, patch);	/* KM_TAG_OS_PATCHLEVEL */
+	int rc = km_send(km, req, sizeof(req), 0xa000, sizeof(req), 0xa000 - sizeof(req), rsp, sizeof(rsp), 0x116);
+	lg("km CONFIGURE os_version %u patchlevel %u: rc %d status %d words %#x %#x", osver, patch, rc, (int)g32(rsp),
+	   g32(rsp + 4), g32(rsp + 8));
+	lsnr_all_down();
+	print_notes();
+	return write_attempts ? 6 : rc ? 2 : (int)g32(rsp) ? 5 : 0;
+}
 #endif /* QSEE_LSNR_LIB */
 
 #define GK_DIR TZ_DIR "/gk"

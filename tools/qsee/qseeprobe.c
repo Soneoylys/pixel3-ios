@@ -574,7 +574,7 @@ int main(int argc, char **argv)
 				"       unload APPID | sensor-init APPID | sensor-cmd APPID CMD | finger-detect APPID [MS] |\n"
 				"       fp-ids APPID | fp-delete APPID FID | enrol-test APPID [MS] | whitelist |\n"
 				"       km-version | lsnr-test | rpmb-counter | rpmb-refuse-test | km-authkey | gk-verify-dummy |\n"
-				"       km-setversion | gk-enroll | gk-verify [CHALLENGE] | fpc-hwauth APPID  (passwords on stdin)\n"
+				"       km-configure OSVER PATCH | km-setversion | gk-enroll | gk-verify [CHALLENGE] | fpc-hwauth APPID  (passwords on stdin)\n"
 				"  env QSEE_DRYRUN=1 (print SMCs only), QSEE_SHMBRIDGE=1 (bridge every buffer),\n"
 				"      QSEE_APP=NAME (send/unload guard), QSEE_SEND=wl|legacy\n");
 		return 1;
@@ -653,6 +653,8 @@ int main(int argc, char **argv)
 		return cmd_km_authkey();
 	if (!strcmp(argv[1], "gk-verify-dummy") && argc == 2)
 		return cmd_gk_verify_dummy();
+	if (!strcmp(argv[1], "km-configure") && argc == 4)
+		return cmd_km_configure((uint32_t)strtoul(argv[2], NULL, 0), (uint32_t)strtoul(argv[3], NULL, 0));
 	if (!strcmp(argv[1], "km-setversion") && argc == 2)
 		return cmd_km_setversion();
 	if (!strcmp(argv[1], "gk-enroll") && argc == 2)
