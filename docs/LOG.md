@@ -1742,6 +1742,11 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
 - fpc28a (0289): hung in sensor-init 8. The PMU blocks answer (CIDR ok, PMDEVID 1 = PC sampling present) but
   PMPCSR reads 0xffffffff (prohibited) on every core, the healthy ones too: non-invasive debug is fused off on this
   production phone. No external view of cpu0's PC. Next: differential runs (bluepmem_cpu=0 pins the FPC SMCs to cpu0).
+- fpc29a (bluepmem_cpu=0): 8 sensor-inits pass on cpu0, then cpu0's last breadcrumb is *entering* the short second
+  app call (0x70000006) of sensor-init 9; it never came back. So cpu0 hangs inside TrustZone. In the runs with the
+  SMC on other cores cpu0 was in no SMC: it went into the secure world through a secure interrupt (FIQ).
+  Suspect: gpio121. Our latch sets its INTR_CFG to raw status + rising edge (0xe2 -> 0xf6) but keeps the boot
+  target field (7), not Linux's KPSS target (3); the sensor toggles it 60+ times per sensor-init.
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
