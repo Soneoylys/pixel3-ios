@@ -763,6 +763,7 @@ def stage_wifi(tree):
     edit(tree, apple80211, 'error = give(request, result, sizeof(*result));',
          'error = give(request, result, length);')
     wifi = 'bsd/dev/blueline_wifi.c'
+    apply(tree, board, '0241')
     decl, new_server, dispatch = apply(tree, board, '0266', {wifi: (0, 1, 3)})[wifi]
     # The GNSS client uses the existing QRTR transport. Place its hooks apart
     # from the iOS 16 baseband and DIAG hooks, which SWEET does not stage here.
@@ -772,16 +773,18 @@ def stage_wifi(tree):
     edit(tree, wifi, anchor, additions(new_server) + anchor)
     anchor = '\t\treturn;\n\t}\n\tif (!qmi_parse(d, n, &m) || m.type != QMI_REQUEST) {'
     edit(tree, wifi, anchor, additions(dispatch) + anchor)
-    dispatch, = apply(tree, board, '0268', {wifi: (5,)})[wifi]
+    dispatch, poll = apply(tree, board, '0268', {wifi: (5, 6)})[wifi]
     anchor = '\tif (!qmi_parse(d, n, &m) || m.type != QMI_REQUEST) {'
     edit(tree, wifi, anchor, additions(dispatch) + anchor)
+    anchor = '\t\tif (gl.up) {\n\t\t\tlink_poll();\n'
+    edit(tree, wifi, anchor, anchor + additions(poll))
     # Only the DMS endpoint selected by the opt-in can change modem state.
     edit(tree, wifi, '\t\tgnss_dms_data(d, n);\n',
          '\t\tif (gn.dms_seen && h->src_node == gn.dms_node && h->src_port == gn.dms_port) {\n'
          '\t\t\tgnss_dms_data(d, n);\n'
          '\t\t}\n')
     # The earlier WLAN patch already defines this QMI message type.
-    anchor = '#define DMS_SET_OP_MODE\t\t0x2eu\n'
+    anchor = '#define LOC_STOP\t\t0x23u\n'
     edit(tree, wifi, anchor + '#define QMI_INDICATION\t\t4\n', anchor)
 
 

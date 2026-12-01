@@ -239,8 +239,12 @@ requests a standalone QMI LOC session and reports acquisition status without
 logging coordinates. The upstream test reached session startup. Satellite
 acquisition and integration with `locationd` are still open.
 Upstream patches 0267 and 0268 add the modem's SoC metadata in shared RAM
-and a DMS low-power request in the opt-in GNSS diagnostic. The upstream
-follow-up still reported the modem shutting down and no satellites.
+and a DMS low-power request in the opt-in GNSS diagnostic. The updated
+watcher polls for low power and restarts an existing LOC session once the
+modem reaches it. The upstream restart kept the session running without
+acquiring satellites. For this diagnostic, pass `--modem-fs DIR` with the
+Pixel vendor MCFG files prepared by upstream's `tools/modem-fs.sh`. Patch
+0241 serves those files read-only through the modem's TFTP transport.
 
 Speaker playback uses the upstream RedwoodAudio HAL and
 `/dev/redwood-audio`. The kernel stages the ADSP firmware, GLINK/APR transport,
