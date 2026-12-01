@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import plistlib
+import re
 import shutil
 import struct
 import subprocess
@@ -78,6 +79,49 @@ def boot_trust_cache(archive):
     if hashlib.sha256(bundle).hexdigest() != IPADOS18_TRUST_CACHE_SHA256:
         raise ValueError('the donor boot trust-cache bundle differs from the 22H390 pin')
     return bundle
+
+
+def verify_root_trust(root, bundle):
+    if hashlib.sha256(bundle).hexdigest() != IPADOS18_TRUST_CACHE_SHA256:
+        raise ValueError('expected the complete 22H390 boot trust-cache bundle')
+
+    root = root.resolve(strict=True)
+    _, static, system, app = struct.unpack_from('<4I', bundle)
+    samples = (
+        (static, system, 'Static', None, {
+            'sbin/launchd': '262516eeeee58a7445a36776d905090456b2ef7c',
+            'usr/lib/dyld': 'fbc1e5f2e123a616d3d8b9ebe3004489364f070f',
+            'System/Library/CoreServices/SpringBoard.app/SpringBoard': '6b8d2f8d42584ee81cdda1cae27e9cb990fe47ec',
+        }),
+        (system, app, 'SystemOS', 'OS', {
+            'usr/lib/libmobileassetd.dylib': 'b82a1c30dfe71f075022750b4cdc1c72177a9e71',
+        }),
+        (app, len(bundle), 'AppOS', 'App', {
+            'usr/libexec/webpushd': '04b866ef354910e423bcab89a6810d9b16cedf7e',
+            'usr/libexec/AuthenticationServicesAgent': 'f8e2c5f5ccb3eddf75c881ff31307f5161a27943',
+        }),
+    )
+    for start, end, name, cryptex, paths in samples:
+        # The pinned v2 module has a 24-byte header and 24-byte entries.
+        cdhashes = {bundle[pos:pos + 20].hex() for pos in range(start + 24, end, 24)}
+        for path, expected in paths.items():
+            binary = root / path
+            if binary.resolve(strict=True) != binary or not binary.is_file():
+                raise ValueError(f'{path}: expected a regular donor executable in the root')
+            if cryptex:
+                original = root / 'private/preboot/Cryptexes' / cryptex / path
+                if original.resolve(strict=True) != original or not binary.samefile(original):
+                    raise ValueError(f'{path}: expected a hard link to the {cryptex} cryptex')
+            result = subprocess.run(
+                ['codesign', '-d', '--arch', 'arm64', '--verbose=4', str(binary)],
+                capture_output=True, text=True,
+            )
+            match = re.search(r'^CDHash=([0-9a-f]{40})$', result.stderr, re.MULTILINE)
+            if result.returncode or not match or match[1] != expected:
+                raise ValueError(f'{path}: expected the original 22H390 ARM64 CodeDirectory hash')
+            if expected not in cdhashes:
+                raise ValueError(f'{path}: CodeDirectory hash missing from {name} trust cache')
+            print(f'Verified {name} trust cache membership for /{path}')
 
 
 def unpack_kernelcache(archive):
@@ -237,6 +281,9 @@ def main():
     trust = commands.add_parser('trust-bundle', help='pack the pinned Static, SystemOS and AppOS trust caches')
     trust.add_argument('ipsw', type=Path)
     trust.add_argument('output', type=Path)
+    verify = commands.add_parser('verify-root-trust', help='check the assembled root against the pinned boot trust caches')
+    verify.add_argument('root', type=Path)
+    verify.add_argument('bundle', type=Path)
     kernel = commands.add_parser('kernelcache', help='extract the pinned donor ARM64 kernelcache on macOS')
     kernel.add_argument('ipsw', type=Path)
     kernel.add_argument('output', type=Path)
@@ -280,6 +327,8 @@ def main():
             with args.output.open('xb') as output:
                 output.write(bundle)
             print(args.output)
+        elif args.command == 'verify-root-trust':
+            verify_root_trust(args.root, args.bundle.read_bytes())
         elif args.command == 'kernelcache':
             with ZipFile(args.ipsw) as archive:
                 kernel = unpack_kernelcache(archive)

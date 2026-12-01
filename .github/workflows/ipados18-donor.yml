@@ -54,6 +54,7 @@ jobs:
           tar -xzf "$archive" ipsw
           curl --fail --location --retry 3 --output donor.ipsw "$IPSW_URL"
           printf '%s  donor.ipsw\n' "$IPSW_SHA256" | shasum -a 256 --check
+          python3 "$GITHUB_WORKSPACE/tools/ipados18-donor.py" trust-bundle donor.ipsw boot-trust.bin
           python3 "$GITHUB_WORKSPACE/tools/ipados18-donor.py" prepare-root donor.ipsw inputs --ipsw-tool ./ipsw
           rm donor.ipsw
       - name: Build and check the root image
@@ -71,6 +72,7 @@ jobs:
           test "$(plutil -extract ProductBuildVersion raw "$root/System/Library/CoreServices/SystemVersion.plist")" = 22H390
           test -x "$root/sbin/launchd"
           test -x "$root/System/Library/CoreServices/SpringBoard.app/SpringBoard"
+          python3 tools/ipados18-donor.py verify-root-trust "$root" "$work/boot-trust.bin"
           test "$(readlink "$root/var")" = private/var
           test "$(readlink "$root/tmp")" = private/var/tmp
           for directory in mobile mobile/Library mobile/Library/Preferences; do

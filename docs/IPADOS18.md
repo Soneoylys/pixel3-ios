@@ -154,7 +154,10 @@ and authentication helpers and occupies the third boot slot for the
 Darwin 24 development kernel. The payload tool accepts the bundle with
 `--boot-args ipados18 --trust-cache OUTPUT` and also accepts the earlier
 two-cache bundle. CI checks the module extents and that the ADT points
-to the original bytes below the lowest kernel segment.
+to the original bytes below the lowest kernel segment. The donor root job also
+checks ARM64 CodeDirectory hash membership for launchd, dyld, SpringBoard,
+libmobileassetd, webpushd and AuthenticationServicesAgent after assembly.
+It verifies that the sampled cryptex files are hard-linked into the root.
 
 On macOS, `tools/ipados18-donor.py kernelcache IPSW OUTPUT` extracts the
 hash-pinned 22H390 ARM64 kernel cache. The `prelink` command uses that
