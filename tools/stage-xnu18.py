@@ -919,7 +919,7 @@ def stage_haptics(tree):
 
 def stage_springboard_phone_profile(tree):
     # 22H390's SpringBoardHome uses the OS variant to expose its D22 grid.
-    anchor = '\tint err = sysctl_handle_quad(oidp, arg1, arg2, req);\n\treset_debug_syscall_rejection_mode();\n'
+    anchor = '\tint err = sysctl_handle_quad(oidp, arg1, arg2, req);\n\n\treset_debug_syscall_rejection_mode();\n'
     edit(tree, 'bsd/kern/kern_sysctl.c', anchor, '''
 #if defined(SWEET)
 	/* Give only the stock 22H390 SpringBoard its internal layout preference. */
