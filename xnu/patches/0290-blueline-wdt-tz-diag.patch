@@ -2,6 +2,7 @@ Blueline WDT: dump the TZ diagnostic area (secure interrupt counts per CPU, warm
 and PSCI counters, TZ log ring; Linux tz_log.c layout) at arm time and twice in the
 panic hook, plus the QUP wrapper 1 (fingerprint SPI SE15) clock state. Diagnoses the
 cpu0-inside-TrustZone hang during FPC sensor-init.
+
 --- a/bsd/dev/blueline_wdt.c
 +++ b/bsd/dev/blueline_wdt.c
 @@ -173,6 +173,103 @@
@@ -55,7 +56,7 @@ cpu0-inside-TrustZone hang during FPC sensor-init.
 +	}
 +	uint32_t sz = nint && (next - int_off) / nint >= 88 ? 88 : 56;
 +	out("BLUELINE TZD %s: %u secure interrupts, entry %u\n", tag, nint, sz);
-+	for (uint32_t i = 0; i < nint && i < 32 && int_off + (i + 1) * sz <= 0x3000; i++) {
++	for (uint32_t i = 0; i < nint && i < 64 && int_off + (i + 1) * sz <= 0x3000; i++) {
 +		vm_offset_t e = bw_tzd + int_off + i * sz;
 +		char d[17];
 +		for (int k = 0; k < 16; k++) {
@@ -99,7 +100,7 @@ cpu0-inside-TrustZone hang during FPC sensor-init.
 +			out("BLUELINE TZD log: %s\n", line);
 +		}
 +	}
-+	if (bw_gcc) {	/* QUP wrapper 1 (FP SPI SE15) clocks: vote reg, m_ahb/s_ahb/s7 CBCRs (bit 31 = off) */
++	if (bw_gcc && !ring) {	/* 0290: only in the first panic sample, after the counts (an XPU-protected read would count). QUP wrapper 1 (FP SPI SE15) clocks: vote reg, m_ahb/s_ahb/s7 CBCRs (bit 31 = off) */
 +		out("BLUELINE TZD %s: gcc vote 0x5200c %#x, qup1 m_ahb %#x s_ahb %#x se15 %#x\n", tag,
 +		    *(volatile uint32_t *)(bw_gcc + 0x5200c), *(volatile uint32_t *)(bw_gcc + 0x1800c),
 +		    *(volatile uint32_t *)(bw_gcc + 0x18010), *(volatile uint32_t *)(bw_gcc + 0x18864));
