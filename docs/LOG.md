@@ -1749,6 +1749,12 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   target field (7), not Linux's KPSS target (3); the sensor toggles it 60+ times per sensor-init.
 - fpc30a (fpc-gpio 1: no latch, INTR_CFG stays 0xe2): hung in sensor-init 7, same shape. The latch is not it.
   Idle is plain WFI (bluecpu_idle off). Open: what makes TZ hold cpu0.
+- 0290 dumps TZ's diagnostic area (IMEM+0x720 -> 0x14693000, Linux tz_log.c layout: ver 0x90001, 64 secure
+  interrupts with per-CPU counts) at boot and at panic. fpc32a/fpc33a: between boot and the hang exactly one
+  secure interrupt fired that was not there at boot: int 228 "SPI XPU" (an XPU access violation), on cpu0.
+  Secure SPIs go to cpu0, which is why it is always cpu0. TZ's log ring is empty (production), so the violating
+  address is unknown. The DT reserves TLMM gpio0-3 and 81-84 (FP SPI) for TZ.
+- 0291 bluefpc_blind=N: FPC waits sleep N ms and skip gpio121 reads (no TLMM access during sensor-init).
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
