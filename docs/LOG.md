@@ -1755,6 +1755,8 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   Secure SPIs go to cpu0, which is why it is always cpu0. TZ's log ring is empty (production), so the violating
   address is unknown. The DT reserves TLMM gpio0-3 and 81-84 (FP SPI) for TZ.
 - 0291 bluefpc_blind=N: FPC waits sleep N ms and skip gpio121 reads (no TLMM access during sensor-init).
+- fpc34a (blind=2, fpc-gpio 1): 4 sensor-inits OK, then the same hang with int 228 = 1. Our TLMM access is not
+  the violation. APP_REGION_NOTIFICATION is correctly skipped (ABL passes androidboot.keymaster=1).
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
