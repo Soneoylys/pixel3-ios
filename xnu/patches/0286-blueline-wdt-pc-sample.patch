@@ -1,0 +1,82 @@
+0286: the watchdog's panic hook samples the other cores' PCs through CoreSight external debug (EDPCSR).
+
+fpc22d / fpc23b: cpu0 stops taking interrupts (its last breadcrumb is an interrupt returning, 0.7-5.5 s before
+the panic) and cannot be halted, some time after an FPC sensor-init. EDPCSR samples a core's PC without halting
+it; EDVIDSR says Secure or Non-secure and the EL. A Secure core, or a prohibited sample, points at TrustZone; a
+kernel PC names the stuck code. Per-core debug at 0x07010000 + n * 0x100000 (DynamIQ: ETM at +0x40000 matches
+sdm845.dtsi). Read only after the log is on UFS; bluewdt_pcsr=0 turns it off.
+
+--- a/bsd/dev/blueline_wdt.c	2026-12-01 21:33:41
++++ b/bsd/dev/blueline_wdt.c	2026-12-01 21:33:41
+@@ -144,6 +144,25 @@
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+ }
+ 
++/*
++ * 0286: CoreSight external debug, per core (DynamIQ layout: debug +0x10000, CTI +0x20000, PMU +0x30000,
++ * ETM +0x40000; sdm845.dtsi has the ETMs at 0x07040000 + n * 0x100000). EDPCSR samples a running core's PC
++ * without halting it (Linux coresight-cpu-debug.c reads it on panic). Mapped at arm time, read only in the
++ * panic hook, after the log is on UFS (an unclocked debug APB could stall the read).
++ */
++#define BW_DBG_PA(n)    (0x07010000u + (n) * 0x100000u)
++#define ED_PCSR         0x0a0u
++#define ED_CIDSR        0x0a4u
++#define ED_VIDSR        0x0a8u  /* [31] NS, [30] E2, [29] E3, [7:0] VMID */
++#define ED_PCSR_HI      0x0acu
++#define ED_OSLAR        0x300u
++#define ED_PRSR         0x314u  /* [0] PU, [6] DLK, [4] HALTED */
++#define ED_LAR          0xfb0u
++#define ED_DEVID        0xfc8u
++#define ED_CIDR0        0xff0u
++static vm_offset_t bw_dbg[8];
++static int bw_pcsr = 1;
++
+ static uint64_t
+ bw_ms(uint64_t abs)
+ {
+@@ -464,6 +483,10 @@
+ 	    recovery ? ", reason recovery from now" : "", bw.test ? ", test " : "", bw.test ? test : "");
+ 
+ 	bw.imem = ml_io_map(BLUE_IMEM_PA, 0x1000);
++	(void)PE_parse_boot_argn("bluewdt_pcsr", &bw_pcsr, sizeof(bw_pcsr));
++	for (int c = 0; bw_pcsr && c < 8; c++) {
++		bw_dbg[c] = ml_io_map(BW_DBG_PA(c), 0x1000);	/* 0286: mapped only; touched in the panic hook */
++	}
+ 	if (recovery) {
+ 		uint8_t before = 0, after = 0;
+ 		int pon = blueline_pon_set_reboot_reason(1, &before, &after);
+@@ -552,6 +575,34 @@
+ 		}
+ 	}
+ 	int error = sweet_log_flush_emergency();
++	if (bw_pcsr) {	/* 0286: sample the other cores' PCs (EDPCSR); 0xffffffff = prohibited (e.g. Secure, no SPNIDEN) */
++		int me = cpu_number();
++		for (int c = 0; c < 8; c++) {
++			vm_offset_t b = bw_dbg[c];
++			if (!b || c == me) {
++				continue;
++			}
++			volatile uint32_t *r = (volatile uint32_t *)b;
++			uint32_t cid = (r[ED_CIDR0 / 4] & 0xff) | (r[ED_CIDR0 / 4 + 1] & 0xff) << 8 |
++			    (r[ED_CIDR0 / 4 + 2] & 0xff) << 16 | (r[ED_CIDR0 / 4 + 3] & 0xff) << 24;
++			uint32_t devid = r[ED_DEVID / 4], prsr0 = r[ED_PRSR / 4];
++			r[ED_LAR / 4] = 0xc5acce55u;
++			r[ED_OSLAR / 4] = 0;
++			__builtin_arm_isb(ISB_SY);
++			uint32_t prsr = r[ED_PRSR / 4];
++			bw_log_direct("BLUELINE WDT: cpu%d debug %#x: cidr %#x devid %#x prsr %#x -> %#x\n", c, BW_DBG_PA(c),
++			    cid, devid, prsr0, prsr);
++			for (int k = 0; k < (c == 0 ? 6 : 2) && (prsr & 1u) && !(prsr & 0x40u); k++) {
++				uint32_t lo = r[ED_PCSR / 4];
++				uint32_t ctx = r[ED_CIDSR / 4], vid = r[ED_VIDSR / 4], hi = r[ED_PCSR_HI / 4];
++				bw_log_direct("BLUELINE WDT: cpu%d pc sample %d: %#llx (cidsr %#x vidsr %#x: %s%s%s)\n", c, k,
++				    ((uint64_t)hi << 32) | lo, ctx, vid, (vid >> 31) ? "NS" : "S",
++				    (vid >> 30) & 1 ? " EL2" : "", (vid >> 29) & 1 ? " EL3" : "");
++				delay(50);
++			}
++		}
++		(void)sweet_log_flush_emergency();
++	}
+ 	if (bite) {
+ 		bw_log_direct("BLUELINE WDT: panic log written (%d); bite in <= %u s\n", error, bw.secs);
+ 		(void)sweet_log_flush_emergency();

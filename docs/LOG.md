@@ -1720,6 +1720,12 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   the FPC SMC kept resuming on cpu7. A CPU that stops taking its own timer is in TZ or stalled on a bus access.
   Suspect: the FPC TA's QUP SPI in TZ vs the BT driver polling GENI UART6 on the same QUP wrapper 0.
 - 0285: breadcrumbs on BT's register reads/writes.
+- fpc23 (0285): boot a 10/10; b panicked after sensor-init 1 had returned (both SMCs done), in ordinary boot
+  activity. cpu0's last breadcrumb: an IPI returning 5.5 s before; no BT register access anywhere (BT ruled out),
+  no SPI interrupts on cpu0. cpu5 was waiting on a word inside the thread cpu0 had been running.
+- 0286: the panic hook samples the other cores' PCs via CoreSight external debug (EDPCSR + EDVIDSR: Secure or
+  Non-secure, EL), debug blocks at 0x07010000 + n * 0x100000. Secure / prohibited = TrustZone; a kernel PC names
+  the stuck code.
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
