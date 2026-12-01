@@ -1662,6 +1662,11 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
 - fpc3: sensor-init again OK; get_finger_ids: status 0, no fingers, db id read; finger-detect (HAL capture loop)
   arms the sensor (wake 23 ms, cmd1 ok) and times out after 3 s with no finger, as expected. Next: a capture,
   enrol and identify with a finger (`enrol-test`: TA memory only, nothing stored).
+- fpc4 (finger on the sensor): empty DB, set_gid, begin_enrol all status 0; 8 captures (wake 32-878 ms) took the
+  enrol from 7 samples remaining to 0 (status 271/275 per sample, then 0 DONE). end_enrol then refuses (-201) because
+  no gatekeeper HAT was sent (authorize_enrol skipped on purpose), so nothing is stored; ios-redfin sees the same
+  without its hw-auth chain. Sensor capture and the TA's enrol pipeline work. Remaining: HAT chain (gatekeeper TA),
+  identify, then the iOS side (SweetMesa persona, relinked libBKDM1).
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
