@@ -126,16 +126,14 @@ after reopening the root image.
 
 ## Export a matching flash image pair
 
-Push a tag named `ipados18-export-` followed by an `age` X25519 public
-recipient. The tag runs both workflows on the same commit. Keep the private
-key on the machine that will receive the images. CI rechecks
-the boot image with both stock DTBs and verifies that the sparse userdata
-image expands to the assembled HFS+ volume. Download the two encrypted
-artifacts and decrypt and decompress them to `boot.img` and `userdata.img`.
+Push an `ipados18-export-<short-commit>` tag to run both workflows on the
+same commit. CI checks both stock DTBs and verifies that the sparse userdata
+image expands to the assembled HFS+ volume. Download `boot.img` and
+`userdata.img` directly from the GitHub Actions artifacts.
 The complete userdata image replaces existing userdata when flashed.
 
 Once the matching 22H390 userdata is installed, use
-`ipados18-boot-<public-recipient>-<short-commit>` for kernel-only iterations.
+`ipados18-boot-<short-commit>` for kernel-only iterations.
 That tag builds the kernel and packs and verifies the stock-DTB `boot.img`. Use the
 existing userdata when the donor build, root layout and installed graphics
 and audio interfaces are compatible with the kernel. A RAM boot with

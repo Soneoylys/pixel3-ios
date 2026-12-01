@@ -3,7 +3,7 @@ name: iPadOS 18 donor root
 on:
   push:
     branches: [codex/ipados18]
-    tags: [ipados18-export-age1*]
+    tags: [ipados18-export-*]
     paths:
       - .github/workflows/ipados18-donor.yml
       - .github/workflows/ipados18-graphics.yml
@@ -15,7 +15,6 @@ on:
       - tools/ipados18-donor.py
       - tools/ipados18-root-drivers.py
       - tools/mkiosroot.sh
-      - tools/seal-ipados18-image.sh
   workflow_dispatch:
 
 permissions:
@@ -97,19 +96,16 @@ jobs:
           done
           test "$(cat "$root/usr/local/etc/bluemetal.procs")" = backboardd
           shasum -a 256 "$work/root.img" | tee "$work/root.sha256"
-      - name: Verify and encrypt the sparse userdata image
+      - name: Convert and verify the sparse userdata image
         if: startsWith(github.ref, 'refs/tags/ipados18-export-')
         run: |
           work="$RUNNER_TEMP/donor-root-22H390"
           python3 tools/img2simg.py "$work/root.img" "$work/userdata.img" \
             --verify-sha256 "$(cut -d' ' -f1 "$work/root.sha256")"
-          bash tools/seal-ipados18-image.sh "$work/userdata.img" "$RUNNER_TEMP/userdata.img.gz.age" \
-            "${GITHUB_REF_NAME#ipados18-export-}"
-      - uses: actions/upload-artifact@v4
+          shasum -a 256 "$work/userdata.img"
+      - uses: actions/upload-artifact@v7
         if: startsWith(github.ref, 'refs/tags/ipados18-export-')
         with:
-          name: blueline-22H390-userdata
-          path: ${{ runner.temp }}/userdata.img.gz.age
-          compression-level: 0
-          retention-days: 1
+          path: ${{ runner.temp }}/donor-root-22H390/userdata.img
+          archive: false
           if-no-files-found: error
