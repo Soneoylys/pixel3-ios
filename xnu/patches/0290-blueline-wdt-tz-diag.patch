@@ -2,9 +2,8 @@ Blueline WDT: dump the TZ diagnostic area (secure interrupt counts per CPU, warm
 and PSCI counters, TZ log ring; Linux tz_log.c layout) at arm time and twice in the
 panic hook, plus the QUP wrapper 1 (fingerprint SPI SE15) clock state. Diagnoses the
 cpu0-inside-TrustZone hang during FPC sensor-init.
-
---- a/bsd/dev/blueline_wdt.c	2026-12-01 23:09:42
-+++ b/bsd/dev/blueline_wdt.c	2026-12-01 23:09:51
+--- a/bsd/dev/blueline_wdt.c
++++ b/bsd/dev/blueline_wdt.c
 @@ -173,6 +173,103 @@
  static uint64_t bw_watch_abs;
  static int bw_pcsr = 1;
@@ -109,13 +108,14 @@ cpu0-inside-TrustZone hang during FPC sensor-init.
  extern int blueline_qmp_send(const char *msg);	/* blueline_wifi.c */
  extern kern_return_t thread_terminate(thread_t);
  
-@@ -531,6 +628,14 @@
+@@ -531,6 +628,15 @@
  	    recovery ? ", reason recovery from now" : "", bw.test ? ", test " : "", bw.test ? test : "");
  
  	bw.imem = ml_io_map(BLUE_IMEM_PA, 0x1000);
 +	if (bw.imem) {	/* 0290 */
 +		bw_tzd_pa = *(volatile uint32_t *)(bw.imem + 0x720);
-+		if (bw_tzd_pa >= 0x80000000u && !(bw_tzd_pa & 3)) {
++		printf("BLUELINE TZD: imem+0x720 = %#x\n", bw_tzd_pa);
++		if (bw_tzd_pa >= 0x14000000u && !(bw_tzd_pa & 3)) {	/* system IMEM or DDR */
 +			bw_tzd = ml_io_map(bw_tzd_pa & ~0xfffu, 0x4000) + (bw_tzd_pa & 0xfffu);
 +		}
 +		bw_gcc = ml_io_map(BW_GCC_PA, 0x60000);
@@ -124,7 +124,7 @@ cpu0-inside-TrustZone hang during FPC sensor-init.
  	(void)PE_parse_boot_argn("bluewdt_pcsr", &bw_pcsr, sizeof(bw_pcsr));
  	for (int c = 0; bw_pcsr && c < 8; c++) {
  		bw_dbg[c] = ml_io_map(BW_DBG_PA(c), 0x1000);	/* 0286: mapped only; touched in the panic hook */
-@@ -626,6 +731,9 @@
+@@ -626,6 +732,9 @@
  			}
  		}
  	}
