@@ -742,6 +742,19 @@ def stage_wifi(tree):
     edit(tree, FILES, anchor, additions(hunks[FILES][0]) + '\n' + anchor)
     apply(tree, board, '0183')
     apply(tree, board, '0248', only='bsd/dev/blueline_wifi.c')
+    wifi = 'bsd/dev/blueline_wifi.c'
+    decl, new_server, dispatch = apply(tree, board, '0266', {wifi: (0, 1, 3)})[wifi]
+    # The GNSS client uses the existing QRTR transport. Place its hooks apart
+    # from the iOS 16 baseband and DIAG hooks, which SWEET does not stage here.
+    anchor = 'static void qrtr_rx(const uint8_t *d, uint32_t n);\n'
+    edit(tree, wifi, anchor, anchor + additions(decl))
+    anchor = '\t\tbreak;\n\tcase Q_DEL_SERVER:\n'
+    edit(tree, wifi, anchor, additions(new_server) + anchor)
+    anchor = '\t\treturn;\n\t}\n\tif (!qmi_parse(d, n, &m) || m.type != QMI_REQUEST) {'
+    edit(tree, wifi, anchor, additions(dispatch) + anchor)
+    # The earlier WLAN patch already defines this QMI message type.
+    edit(tree, wifi, '#define LOC_INJECT_UTC\t\t0x38u\n#define QMI_INDICATION\t\t4\n',
+         '#define LOC_INJECT_UTC\t\t0x38u\n')
 
 
 def stage_cpu_scaling(tree):

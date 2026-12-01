@@ -205,6 +205,11 @@ WLFW, radio and en0/Apple80211 services. Supply the Pixel vendor firmware
 with `--wlan-fw DIR` when generating the donor ADT. The upstream radio
 arguments are `bluewifi=6 bluewifi_step=4 bluewifi_watch=0`. The firmware
 path and iPadOS 18 Settings integration are pending device verification.
+Upstream patch 0266 also provides an opt-in GNSS diagnostic over the same
+modem and QRTR transport. `bluegnss=1` with `bluewifi=6 bluewifi_step=4`
+requests a standalone QMI LOC session and reports acquisition status without
+logging coordinates. The upstream test reached session startup. Satellite
+acquisition and integration with `locationd` are still open.
 
 Speaker playback uses the upstream RedwoodAudio HAL and
 `/dev/redwood-audio`. The kernel stages the ADSP firmware, GLINK/APR transport,
