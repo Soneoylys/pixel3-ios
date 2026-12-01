@@ -78,7 +78,7 @@ jobs:
             hdiutil create -quiet -fs HFS+ -format UDRW -srcfolder "$work/$image" "$work/$image.dmg"
           done
           sudo tools/mkiosroot.sh --ipados18 "$work/os.dmg" "$work/system.dmg" "$work/app.dmg" "$work/root.img" 128m
-          device=$(hdiutil attach -readonly -nobrowse -imagekey diskimage-class=CRawDiskImage \
+          device=$(hdiutil attach -readonly -nobrowse -owners on -imagekey diskimage-class=CRawDiskImage \
             -mountpoint "$work/mount" "$work/root.img" | awk 'NR==1 { print $1 }')
           trap 'hdiutil detach "$device"' EXIT
           root="$work/mount"
@@ -88,7 +88,11 @@ jobs:
           test "$(plutil -extract ProductBuildVersion raw "$root/System/Library/CoreServices/SystemVersion.plist")" = 22H390
           prefs="$root/private/var/mobile/Library/Preferences/com.apple.springboard.plist"
           test "$(sudo plutil -extract SBHomeScreenScreenTypeOverride raw "$prefs")" = D22
-          test "$(stat -f '%u:%g:%Lp' "$prefs")" = 501:501:600
+          metadata=$(stat -f '%u:%g:%Lp' "$prefs")
+          if [[ $metadata != 501:501:600 ]]; then
+            echo "Unexpected SpringBoard preferences ownership or mode: $metadata" >&2
+            exit 1
+          fi
           python3 - "$root/private/var/preferences/SystemConfiguration/preferences.plist" <<'PY'
           import plistlib
           import sys

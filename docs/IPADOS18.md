@@ -306,6 +306,11 @@ Update `tools/stage-xnu18.py` for board changes that need Darwin 24 staging.
 Keep the board fixes in the upstream patches. Verify both shim layouts after
 changes to the shared loader.
 
+The current export uses upstream `b0ec157`, before patches 0266–0269 for
+GNSS and modem diagnostics. Bluetooth discovery and pairing, the camera
+capture chain, and CommCenter integration are present in the iOS 16
+reference and still need their Darwin 24 and 22H390 userland adaptations.
+
 The owner's separate UniXNU Blueline port uses the same Darwin branch with
 iPadOS 18.7.11. Its run logs can cross-check Pixel hardware and iPadOS ABI
 details, especially GIC redistributor and framebuffer behavior. This branch
