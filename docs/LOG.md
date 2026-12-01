@@ -1730,6 +1730,11 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   later. Nothing spun on a cpu0 lock this time, so nothing panicked.
 - 0287: in hw mode the cross-CPU checker also runs (last CPU); it panics when cpu0 (the pet timer's CPU) took no
   timer interrupt for 3 s (bluewdt_watch=ms), so the hook always runs.
+- fpc25 (0287): boot a: 7 sensor-inits, then the check fired on cpu7 ("cpu0 took no timer interrupt for 3750
+  ms"); cpu0's last breadcrumb was its own timer interrupt returning 3.3 s earlier. The PC sample never printed:
+  the first CPU-debug read stalled (QDSS clock off).
+- 0288: votes QDSS through AOP QMP (as Linux qcom_aoss) 20 s after arming and checks a debug CIDR before the
+  panic hook may sample.
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the

@@ -1,0 +1,71 @@
+0288: vote the QDSS clock (AOP QMP, as Linux qcom_aoss) so the CPU debug APB answers; PC samples only after a
+debug CIDR reads back as CoreSight.
+
+fpc25a (0287): the cross-CPU check fired (cpu0 took no timer interrupt for 3.75 s; its last breadcrumb was its
+timer interrupt returning), but the panic hook's first EDPCSR-block read stalled: no QDSS clock. 20 s after
+arming, a thread sends "{class: clock, res: qdss, val: 1}" and reads cpu7's debug CIDR (0xb105900d); the hook
+samples only then.
+--- a/bsd/dev/blueline_wdt.c	2026-12-01 22:00:08
++++ b/bsd/dev/blueline_wdt.c	2026-12-01 22:01:16
+@@ -164,6 +164,9 @@
+ static int bw_watch_ms = 3000;		/* 0287: bluewdt_watch=MS (0 off): hw mode's cross-CPU check of the pet timer */
+ static uint64_t bw_watch_abs;
+ static int bw_pcsr = 1;
++static volatile bool bw_dbg_ok;		/* 0288: QDSS clock voted and a debug CIDR read back as CoreSight */
++extern int blueline_qmp_send(const char *msg);	/* blueline_wifi.c */
++extern kern_return_t thread_terminate(thread_t);
+ 
+ static uint64_t
+ bw_ms(uint64_t abs)
+@@ -286,6 +289,29 @@
+ 	timer_call_enter(&bw.check_call, now + bw.period_abs, TIMER_CALL_SYS_CRITICAL | TIMER_CALL_LOCAL);
+ }
+ 
++/*
++ * 0288: the CPU debug APB needs the QDSS clock (Linux qcom_aoss: "{class: clock, res: qdss, val: 1}" to AOP);
++ * fpc25a's panic-time EDPCSR read stalled without it. 20 s after arming: vote, then read the last core's
++ * debug CIDR (CoreSight debug = 0xb105900d) before the panic hook may use the block.
++ */
++static void
++bw_dbg_thread(__unused void *arg, __unused wait_result_t wr)
++{
++	bw_sleep(20);
++	int e = blueline_qmp_send("{class: clock, res: qdss, val: 1}");
++	uint32_t cid = 0;
++	if (e == 0 && bw_dbg[7]) {
++		printf("BLUELINE WDT: qdss clock voted; about to read cpu7 debug CIDR at %#x\n", BW_DBG_PA(7));
++		(void)sweet_log_flush_now();
++		volatile uint32_t *r = (volatile uint32_t *)bw_dbg[7];
++		cid = (r[ED_CIDR0 / 4] & 0xff) | (r[ED_CIDR0 / 4 + 1] & 0xff) << 8 | (r[ED_CIDR0 / 4 + 2] & 0xff) << 16 |
++		    (r[ED_CIDR0 / 4 + 3] & 0xff) << 24;
++		bw_dbg_ok = cid == 0xb105900du;
++	}
++	printf("BLUELINE WDT: qdss vote %d, cpu7 debug CIDR %#x: PC samples %s\n", e, cid, bw_dbg_ok ? "on" : "off");
++	thread_terminate(current_thread());
++}
++
+ __dead2 static void
+ bw_spin_thread(void *arg, __unused wait_result_t wr)
+ {
+@@ -550,6 +576,9 @@
+ 	} else {
+ 		printf("BLUELINE WDT: no pet thread: %s\n", bw.mode == BW_HW ? "the watchdog will bite" : "off");
+ 	}
++	if (bw_pcsr && kernel_thread_start(bw_dbg_thread, NULL, &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	}
+ 	if (bw.test && kernel_thread_start(bw_test_thread, NULL, &thread) == KERN_SUCCESS) {
+ 		printf("BLUELINE WDT TEST: %s in %u s\n", test, bw.test_after);
+ 		thread_deallocate(thread);
+@@ -589,7 +618,10 @@
+ 		}
+ 	}
+ 	int error = sweet_log_flush_emergency();
+-	if (bw_pcsr) {	/* 0286: sample the other cores' PCs (EDPCSR); 0xffffffff = prohibited (e.g. Secure, no SPNIDEN) */
++	if (bw_pcsr && !bw_dbg_ok) {
++		bw_log_direct("BLUELINE WDT: no PC samples: the debug APB was not confirmed clocked (0288)\n");
++	}
++	if (bw_pcsr && bw_dbg_ok) {	/* 0286: sample the other cores' PCs (EDPCSR); 0xffffffff = prohibited (e.g. Secure, no SPNIDEN) */
+ 		int me = cpu_number();
+ 		for (int c = 0; c < 8; c++) {
+ 			vm_offset_t b = bw_dbg[c];
