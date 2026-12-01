@@ -21,6 +21,9 @@ It clones the built tree, applies the draft (and re-applies later patches on top
 - Patch numbers: take the next number not used in `xnu/patches/` or `../pixel3-ios-gpu/`; the prompt may assign one.
 - Everything new is off unless its boot-arg turns it on; log a line before the first access to any new hardware block (if it hangs, the last line names it).
 - Never write to persist, modemst1/2, fsg, fsc, EFS or anything holding the IMEI; never touch EDL/dload cookies. Phone writes go only to userdata.
+  Exception (owner's go, 2026-12-01): RPMB authenticated writes built and MAC'd by TrustZone for the gatekeeper's
+  private test uid 0x7e000001 only, blocks 1040..1087 only (kernel 0279, kern.sweet_rpmb=2; key programming never;
+  never Android's uid 0, never delete_user/delete_all_users). Each write bumps the RPMB write counter (irreversible).
 - Firmware blobs, Apple binaries and IPSW content stay out of git (`work/` is ignored).
 - Code from other ports: copy only MIT/compatible code with attribution; ios-sailfish (no licence) and Linux GPL drivers are references only.
 - Keep hooks into shared files (`SweetFramebuffer.cpp`, `blueline_gpu.c`) small and put new code in new files, so parallel drafts don't collide.

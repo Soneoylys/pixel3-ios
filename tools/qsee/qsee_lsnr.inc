@@ -275,12 +275,12 @@ static void rpmb_info_load(void)
 /*
  * Phase 3 (owner's go, 2026-11-18): authenticated writes relayed through kern.sweet_rpmb_xfer op 2 (kern.sweet_rpmb must
  * be 2), only while a gatekeeper enroll/verify runs, and only when every frame is type 3 and its address range lies in the
- * GK partition blocks read in phase 2 (1642..1689). Anything else: refused, counted as a write attempt (halt).
+ * GK partition blocks read in phase 2 (ios-redfin 1642..1689; Pixel 3: 1040..1087). Anything else: refused, counted as a write attempt (halt).
  * librpmb rpmb_ufs_write: n / rel_wr_count chunks, each OUT rwc frames + OUT result request + IN 1; the result frame of
  * the last chunk goes back at sb+0x14.
  */
-#define GK_BLK_LO 1642u
-#define GK_BLK_HI 1690u		/* exclusive */
+#define GK_BLK_LO 1040u		/* pixel3-ios: the Pixel 3 gatekeeper area (fpc9 reads; kernel 0279 enforces the same) */
+#define GK_BLK_HI 1088u		/* exclusive */
 static int gk_writes_allowed;
 static unsigned gk_writes_done;
 
@@ -1440,8 +1440,26 @@ static int cmd_km_setversion(void)
 #define GK_HANDLE GK_DIR "/handle-7e000001"
 
 #ifndef QSEE_LSNR_LIB	/* qseeprobe CLI only (qsee_gk.c builds the library part) */
+/* pixel3-ios: QSEE_PWFILE=path (bluesh run has no stdin): a regular file, not group/world accessible; else stdin */
 static int read_pw(char *pw, size_t cap)
 {
+	const char *pf = getenv("QSEE_PWFILE");
+	if (pf && *pf) {
+		struct stat sb;
+		if (lstat(pf, &sb) || !S_ISREG(sb.st_mode) || (sb.st_mode & 077)) {
+			lg("QSEE_PWFILE %s refused (must be a regular file with no group/other access)", pf);
+			return -1;
+		}
+		FILE *f = fopen(pf, "r");
+		char *got = f ? fgets(pw, (int)cap, f) : NULL;
+		if (f)
+			fclose(f);
+		if (!got)
+			return -1;
+		pw[strcspn(pw, "\r\n")] = 0;
+		size_t n = strlen(pw);
+		return n >= 8 && n < 64 ? (int)n : -1;
+	}
 	if (!fgets(pw, (int)cap, stdin))
 		return -1;
 	pw[strcspn(pw, "\r\n")] = 0;

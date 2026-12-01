@@ -1,0 +1,94 @@
+0279: RPMB relay write mode limited to the gatekeeper area (blocks 1040..1087).
+
+Owner's go (2026-12-01, docs/AGENTS.md exception): kern.sweet_rpmb=2 relays authenticated writes (type 3) built and
+MAC'd by TrustZone, only when every frame's address range lies in blocks 1040..1087 (what the gatekeeper read in
+fpc9). Key programming stays refused at every mode; anything else is refused and logged before the device. The
+result read (type 5) is built here, as in ios-redfin 1191. Userland only issues gatekeeper commands for the private
+uid 0x7e000001.
+
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -405,9 +405,10 @@
+  * 0275 (from ios-redfin 1191, MIT): RPMB pass-through for a userland QSEE RPMB listener (qseeprobe), as Linux qseecomd + librpmb do
+  * with SG_IO on the RPMB W-LUN. The kernel never sees the RPMB key: TrustZone builds and checks every MAC and nonce.
+  *   kern.sweet_rpmb       0 off (default, no log), 1 read-only relay (request types 2 counter read, 4 authenticated read).
+- *                         READ-ONLY BUILD: redfin's mode 2 (authenticated write) is not accepted and every write op and
+- *                         key-programming frame is refused before anything reaches the device. Every relayed or refused
+- *                         request is logged.
++ *                         0279: 2 adds authenticated writes (type 3) ONLY to blocks RPMB_WR_LO..RPMB_WR_HI (the
++ *                         gatekeeper area fpc9 read: 1040..1087; owner's go 2026-12-01, docs/AGENTS.md), every frame
++ *                         checked; the result read (type 5) is built here. Key programming (type 1) is refused at
++ *                         every value. Every relayed or refused request is logged.
+  *   kern.sweet_rpmb_xfer  root only. newp = {u32 op (1 read, 2 write), u32 nframes (1..64), u32 rel_wr_count,
+  *                         frames}: read = 1 request frame, OUT 1 + IN nframes; write = nframes frames, OUT nframes,
+  *                         OUT a result request, IN 1. oldp = {s32 err, u32 scsi status, u8 sense[18], u16 0,
+@@ -419,6 +420,8 @@
+ #define RPMB_WLUN_UPIU          0xC4
+ #define RPMB_FRAME              512u
+ #define RPMB_MAX_FRAMES         64u
++#define RPMB_WR_LO              1040u   /* 0279: the only blocks a write may touch (inclusive) */
++#define RPMB_WR_HI              1087u
+ 
+ static int sweet_rpmb;                  /* 0 off, 1 read only, 2 read/write */
+ static struct {
+@@ -545,15 +548,16 @@
+ 	if (error || !changed) {
+ 		return error;
+ 	}
+-	if (value < 0 || value > 1) {           /* 0275: read-only build, no write mode */
++	if (value < 0 || value > 2) {           /* 0279: 2 = + writes to RPMB_WR_LO..RPMB_WR_HI only */
+ 		return EINVAL;
+ 	}
+ 	sweet_rpmb = value;
+-	printf("SWEET RPMB: mode %d (%s)\n", value, value == 1 ? "read-only" : "off");
++	printf("SWEET RPMB: mode %d (%s)\n", value,
++	    value == 2 ? "read + writes to blocks 1040..1087" : value == 1 ? "read-only" : "off");
+ 	return 0;
+ }
+ SYSCTL_PROC(_kern, OID_AUTO, sweet_rpmb, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_rpmb, "I",
+-    "0275: RPMB relay 0 off, 1 read-only (no write mode in this build)");
++    "0275/0279: RPMB relay 0 off, 1 read-only, 2 + writes to blocks 1040..1087 only (key programming never)");
+ 
+ static int
+ sysctl_sweet_rpmb_info SYSCTL_HANDLER_ARGS
+@@ -620,7 +624,7 @@
+ 	if (error) {
+ 		return error;
+ 	}
+-	uint32_t op = hdr[0], nf = hdr[1];
++	uint32_t op = hdr[0], nf = hdr[1], rwc = hdr[2];
+ 	uint32_t in_frames = op == 2 ? nf : 1;
+ 	if ((op != 1 && op != 2) || nf < 1 || nf > RPMB_MAX_FRAMES || newlen != 12 + (size_t)in_frames * RPMB_FRAME) {
+ 		return EINVAL;
+@@ -644,8 +648,17 @@
+ 			refuse = "read op with a non-read request";
+ 		} else if (op == 1 && t == 2 && nf != 1) {
+ 			refuse = "counter read must return 1 frame";
++		} else if (op == 2 && sweet_rpmb < 2) {
++			refuse = "write refused in read-only mode";
++		} else if (op == 2 && t != 3) {
++			refuse = "write op with a non-write frame";
++		} else if (op == 2 && rwc && nf > rwc) {
++			refuse = "more frames than rel_wr_count";
+ 		} else if (op == 2) {
+-			refuse = "writes are not built in (read-only relay)";
++			uint32_t addr = rpmb_be16(buf + i * RPMB_FRAME + 504), cnt = rpmb_be16(buf + i * RPMB_FRAME + 506);
++			if (cnt == 0 || addr < RPMB_WR_LO || addr + cnt - 1 > RPMB_WR_HI) {
++				refuse = "write outside blocks 1040..1087";
++			}
+ 		}
+ 	}
+ 	if (error || refuse) {
+@@ -676,6 +689,12 @@
+ 		printf("SWEET RPMB: unit attention on the first OUT, sent once more\n");
+ 		memcpy(bounce, buf, (size_t)in_frames * RPMB_FRAME);
+ 		e = rpmb_sec(true, in_frames * RPMB_FRAME);
++	}
++	if (!e && op == 2) {
++		/* result read request (type 5), built here like librpmb */
++		bzero(bounce, RPMB_FRAME);
++		bounce[511] = 0x05;
++		e = rpmb_sec(true, RPMB_FRAME);
+ 	}
+ 	uint32_t out_frames = op == 1 ? nf : 1;
+ 	if (!e) {

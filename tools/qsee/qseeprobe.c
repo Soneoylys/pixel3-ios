@@ -409,6 +409,8 @@ static int cmd_fp_delete(uint32_t appid, uint32_t fid)
  * enrol-test APPID [MS]: load_empty_db, set_gid 0, ids; begin_enrol; capture+enrol until done; end_enrol; ids;
  * up to 5 identify captures; delete the new finger; ids must be empty. The DB stays in TA memory (no store).
  */
+static int cmd_fpc_hwauth(uint32_t appid);	/* qsee_lsnr.inc */
+
 static int cmd_enrol_test(uint32_t appid, int ms)
 {
 	if (check_appid(appid))
@@ -431,10 +433,19 @@ static int cmd_enrol_test(uint32_t appid, int ms)
 		return 3;
 	say("2 set_gid 0: status %d", st);
 	fpc_print_ids(appid, "3 before", &n);
+	const char *auth = getenv("QSEE_AUTH");
+	int authed = 0;
+	if (auth && !strcmp(auth, "1")) {	/* pixel3-ios: gatekeeper HAT -> authorize_enrol first (QSEE_PWFILE) */
+		int ar = cmd_fpc_hwauth(appid);
+		say("3b authorize_enrol chain (fpc-hwauth): %s (rc %d)", ar ? "FAILED" : "ok", ar);
+		if (ar)
+			return 9;
+		authed = 1;
+	}
 	memset(d, 0, sizeof(d));
 	if (fpc_bio(appid, d, 0, &st))
 		return 3;
-	say("4 begin_enrol (no authorize_enrol / HAT sent): status %d%s", st,
+	say("4 begin_enrol (%s): status %d%s", authed ? "authorized" : "no authorize_enrol / HAT sent", st,
 	    st ? "  -> REFUSED: stopping (the TA may want authorize_enrol / init_hw_auth)" : "");
 	if (st)
 		return 7;
@@ -597,12 +608,12 @@ int main(int argc, char **argv)
 		say("fpc-gpio %d: %s", v, st);
 		return 0;
 	}
-	if (!strcmp(argv[1], "rpmb-mode") && argc == 3) {	/* pixel3-ios: kern.sweet_rpmb 0|1 (kernel 0275, read-only) */
+	if (!strcmp(argv[1], "rpmb-mode") && argc == 3) {	/* pixel3-ios: kern.sweet_rpmb 0|1|2 (kernels 0275/0279) */
 		int v = atoi(argv[2]);
 		char st[320];
 		size_t l = sizeof(st);
-		if (v != 0 && v != 1) {
-			say("rpmb-mode: only 0 (off) or 1 (read-only)");
+		if (v < 0 || v > 2) {
+			say("rpmb-mode: only 0 (off), 1 (read-only) or 2 (+ gatekeeper-area writes, kernel 0279)");
 			return 2;
 		}
 		if (sysctlbyname("kern.sweet_rpmb", NULL, NULL, &v, sizeof(v)))
