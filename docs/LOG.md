@@ -1700,6 +1700,14 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   VERIFY with that challenge -> authorize_enrol (3,3) all return 0. Write counter 5268 -> 5276, every write in
   blocks 1040-1087. `km-configure` is not needed (it still returns -38 and breaks the auth-token key until reboot).
   Next: enrol-test with QSEE_AUTH=1 and a finger, so end_enrol stores the template.
+- fpc19 (0281): reset again in the first sensor-init, before the finger step. Recovery's PMIC log: power-off by
+  PS_HOLD (SoC-initiated), not a kernel reboot. Not the sensor rail (vdd_io = PM8998 S4, 1.8 V always-on; the DT
+  node has no clocks) and not deep idle (bluecpu_idle is off). Failures so far: fpc10/11/14/17/19, all early in boot.
+- fpc20 (0282 names the core before each app call; `bluepmem_cpu=N` pins): 10 sensor-inits in a row on one boot all
+  pass (cores 1-7, 0.8-0.9 s, up to 861 resumes), so a boot that gets past the first call is stable.
+- 0283: early boot runs SCM calls of its own (Wi-Fi/ADSP PIL and memory assign, LMh, GPU zap); blueline_scm had a
+  mutex, the GPU zap path and /dev/pmem none. All three now share it (Linux msm: one scm_lock); /dev/pmem holds it
+  for the whole call.
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the

@@ -1,0 +1,38 @@
+0282: /dev/pmem: bluepmem_cpu=N pins every SMC to core N; app calls log their core before the SMC.
+
+FPC sensor-init resets the SoC (PMIC: PS_HOLD power-off) in about half the boots, with no kernel log. The core is
+now named before each app call (0x70xxxxxx), so the last line before a reset says where it ran, and bluepmem_cpu
+tests whether the core matters.
+
+--- a/bsd/dev/blueline_pmem.c
++++ b/bsd/dev/blueline_pmem.c
+@@ -65,6 +65,7 @@
+ #define BCM_CMD(commit, valid, x, y) (((uint32_t)(commit) << 30) | ((uint32_t)(valid) << 29) | \
+ 	(((uint32_t)(x) & 0x3fffu) << 14) | ((uint32_t)(y) & 0x3fffu))
+ static uint32_t pm_ce_kbps = 800000;
++static int pm_cpu = -1;	/* 0282: bluepmem_cpu=N runs every SMC on core N (-1: the caller's core) */
+ static bool pm_ce_voted;
+ 
+ static void
+@@ -260,9 +261,12 @@
+ 	 * on another core while the first one could enter PSCI idle (fpc16/fpc17: silent resets mid-call). Linux's
+ 	 * qcom_scm resumes on the CPU that started the call in practice; here it is enforced.
+ 	 */
+-	processor_t prev_bind = thread_bind(cpu_to_processor(cpu_number()));
++	processor_t prev_bind = thread_bind(cpu_to_processor(pm_cpu >= 0 && pm_cpu < 8 ? pm_cpu : cpu_number()));
+ 	thread_block(THREAD_CONTINUE_NULL);	/* now on the bound core */
+ 	int cpu0 = cpu_number();
++	if (fn >> 24 == 0x70) {		/* 0282: app calls can run long; name the core before, in case it never returns */
++		printf("BLUE PMEM: smc %#llx start on cpu %d\n", fn, cpu0);
++	}
+ 	unsigned moved = 0;
+ 	memcpy(x, s->x, sizeof(x));
+ 	uint64_t t0 = mach_absolute_time();
+@@ -397,6 +401,7 @@
+ 		return;
+ 	}
+ 	PE_parse_boot_argn("bluepmem_ce_kbps", &pm_ce_kbps, sizeof(pm_ce_kbps));
++	PE_parse_boot_argn("bluepmem_cpu", &pm_cpu, sizeof(pm_cpu));
+ 	int major = cdevsw_add(-1, &blueline_pmem_cdevsw);
+ 	if (major < 0) {
+ 		printf("BLUE PMEM: cdevsw_add failed (%d)\n", major);
