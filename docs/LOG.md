@@ -1796,6 +1796,17 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
 - ti2 lock screen: the owner's finger unlocks the phone ("SWEET AKS: Touch ID unlocked the keybag"; kern.sweet_mesa_state
   match_delivered 9, refused 0, bio_unlock 1). Matches are unverified (the TA's HAT is not checked by keymaster), as on
   redfin. Open: visual glitches on the lock screen (owner report).
+- Bold Text (Settings) crash-loops SpringBoard: CoreUI's `+[CUIShapeEffectStack sharedCIContext]` makes a CIContext,
+  Core Image falls back to EAGL (SpringBoard has no Metal device) and `CI::GLContext::init` calls a NULL entry
+  (as mediaserverd in cam17). Turned off with `prefset com.apple.Accessibility EnhancedTextLegibilityEnabled false`
+  (new tool: sets a preference through cfprefsd as mobile). Fix to try: SpringBoard in bluemetal.procs.
+- SpringBoard restarted with the keybag already unlocked, then a finger match: `_finishUIUnlockFromSource: Mesa`
+  asserts "the new lock screen expects user authentication before unlock can happen" (SBLockScreenManager.m:2275)
+  and SpringBoard aborts. Open.
+- Lock screen: clock/date and widgets sometimes vanish or come out garbled (owner report, before Bold Text). The
+  date label is a 731x79 A008 surface, copied rather than shared by eagl. Not yet captured.
+- Storage: root at 499 MiB free ("iPhone storage full"); 340 MiB of old am-0015 surface dumps (var/tmp/surf*,
+  only with NATIVE_METAL_DUMP_DONE) removed -> 1.4 GiB free. New tools `bluedf`, `bluedu DIR [DEPTH]`.
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
