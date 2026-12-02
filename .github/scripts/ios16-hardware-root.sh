@@ -25,6 +25,7 @@ done
 
 install -d -m 0755 "$root/System/Library/MediaCapture"
 install -m 0755 "$bin/H13ISP.mediacapture" "$root/System/Library/MediaCapture/"
+install -m 0755 tools/camera/bluevt/out/bluevt.dylib "$root/usr/lib/"
 python3 tools/camera/camera-plists.py "$root" "$work/camera"
 for model in D22 D221; do
   install -m 0644 "$work/camera/com.apple.jetsamproperties.$model.plist" \
@@ -69,6 +70,11 @@ required = {
 }
 if not required.issubset(labels):
     raise SystemExit(f"Missing hardware launchd jobs: {sorted(required - labels)}")
+for job in ("com.apple.CommCenter", "com.apple.CommCenter-noncellular",
+            "com.apple.CommCenterRootHelper", "com.apple.CommCenterMobileHelper"):
+    key = f"/System/Library/LaunchDaemons/{job}.plist"
+    if key not in jobs:
+        raise SystemExit(f"Missing donor launchd job: {key}")
 path.write_bytes(plistlib.dumps(data, fmt=plistlib.FMT_BINARY))
 PY
 install -m 0644 "$work/launchd.plist" "$root/$launchd"

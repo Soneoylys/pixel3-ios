@@ -25,6 +25,7 @@ def main():
     with open(path, 'rb') as f:
         data = plistlib.load(f)
     jobs = data['LaunchDaemons']
+    missing = labels.copy()
     for key, job in source.items():
         if job.get('Label') in labels:
             job = dict(job)
@@ -32,8 +33,8 @@ def main():
                 job['_PanicOnCrasX'] = job.pop('_PanicOnCrash')
             print('restored' if key not in jobs else 'replaced', key)
             jobs[key] = job
-            labels.discard(job['Label'])
-    for label in sorted(labels):
+            missing.discard(job['Label'])
+    for label in sorted(missing):
         print('not in the original:', label)
     with open(path, 'wb') as f:
         plistlib.dump(data, f, fmt=plistlib.FMT_BINARY)

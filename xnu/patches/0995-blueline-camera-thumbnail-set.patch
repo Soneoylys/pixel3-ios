@@ -1,0 +1,16 @@
+Make the upstream 0250 Camera thumbnail rotation/scaling library available
+with bluevt=1 for images that install it. Use the same process set as
+0250 and keep the existing backboardd renderer in the preset.
+
+diff --git a/pexpert/gen/bootargs.c b/pexpert/gen/bootargs.c
+--- a/pexpert/gen/bootargs.c
++++ b/pexpert/gen/bootargs.c
+@@ -209,6 +209,8 @@
+ 	{ "blueapps", "sweetenv", 0, "backboardd:DYLD_INSERT_LIBRARIES=/usr/lib/blueeagl.dylib;"
+ 	  "installd|com.apple.MobileInstallationHelperService|SpringBoard:DYLD_INSERT_LIBRARIES=/usr/lib/bluemis.dylib;"
+ 	  "Camera|mediaserverd|assetsd:DYLD_INSERT_LIBRARIES=/usr/lib/bluevt.dylib" },	/* 0250: VT rotate-and-scale (tools/camera/bluevt) */
++	{ "bluevt", "sweetenv", 0, "backboardd:DYLD_INSERT_LIBRARIES=/usr/lib/blueeagl.dylib;"
++	  "Camera|mediaserverd|assetsd:DYLD_INSERT_LIBRARIES=/usr/lib/bluevt.dylib" },
+ 	{ "blueui", "bluegpu", 8, NULL },
+ 	{ "blueui", "bluegpu_mhz", 710, NULL },
+ 	{ "blueui", "bluegpu_dcvs", 1, NULL },		/* 0198: load-based GPU clock with input boost */

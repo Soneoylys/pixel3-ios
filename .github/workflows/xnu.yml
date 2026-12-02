@@ -20,8 +20,11 @@ on:
       userdata_run:
         description: Reuse checked userdata and D22AP input from this comparison run ID
         default: ""
+      userdata_bytes:
+        description: Size of the existing userdata partition in bytes; build a new hardware filesystem there
+        default: ""
       userdata_hardware_run:
-        description: Repack boot.img for userdata using the device tree and firmware from a successful hardware run
+        description: Reuse compiled hardware assets for userdata; omit userdata_bytes for a boot-only repack
         default: ""
   push:
     branches: [compare/ios16-upstream]
@@ -31,7 +34,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: xnu-${{ github.ref }}-${{ inputs.kernel_run || 'build' }}-${{ inputs.userdata_hardware_run || inputs.userdata_run || inputs.darwin_bytes || 'full' }}
+  group: xnu-${{ github.ref }}-${{ inputs.kernel_run || 'build' }}-${{ inputs.userdata_bytes || inputs.userdata_hardware_run || inputs.userdata_run || inputs.darwin_bytes || 'full' }}
   cancel-in-progress: true
 
 env:
@@ -165,22 +168,26 @@ jobs:
           path: build.log
 
   hardware:
-    if: inputs.darwin_bytes != '' && inputs.userdata_run == '' && inputs.userdata_hardware_run == ''
+    if: (inputs.darwin_bytes != '' || inputs.userdata_bytes != '') && inputs.userdata_run == '' && inputs.userdata_hardware_run == ''
     uses: ./.github/workflows/ios16-hardware.yml
 
   root:
     needs: hardware
     if: >-
-      always() && inputs.userdata_run == '' && inputs.userdata_hardware_run == '' &&
+      always() && inputs.userdata_run == '' &&
+      (inputs.userdata_hardware_run == '' || inputs.userdata_bytes != '') &&
       (needs.hardware.result == 'success' ||
-       (needs.hardware.result == 'skipped' && inputs.darwin_bytes == ''))
+       (needs.hardware.result == 'skipped' && inputs.darwin_bytes == '' &&
+        (inputs.userdata_bytes == '' || inputs.userdata_hardware_run != '')))
     name: Assemble iOS 16.7.16 on ${{ inputs.darwin_bytes != '' && 'darwin' || 'userdata' }}
     runs-on: macos-15-intel
     timeout-minutes: 120
     permissions:
       contents: read
+      actions: read
     env:
       DARWIN_BYTES: ${{ inputs.darwin_bytes }}
+      USERDATA_BYTES: ${{ inputs.userdata_bytes }}
       IPSW_URL: "https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77006/1158E502-D76D-4226-AA06-ED5E30CD1111/iPhone10,3,iPhone10,6_16.7.16_20H392_Restore.ipsw"
       IPSW_SHA256: "ece1194f7e233e9109c5790a8d23a4564a10a254e15ec5b09978a343265568fb"
     steps:
@@ -191,39 +198,66 @@ jobs:
       - name: Set the root image geometry
         run: |
           set -euo pipefail
-          if [ -n "$DARWIN_BYTES" ]; then
+          if [ -n "$DARWIN_BYTES" ] && [ -n "$USERDATA_BYTES" ]; then
+            echo 'Specify one partition capacity.' >&2
+            exit 1
+          fi
+          if [ -n "$DARWIN_BYTES$USERDATA_BYTES" ]; then
             python3 - <<'PY'
           import os
           import re
 
-          raw = os.environ["DARWIN_BYTES"]
+          target = "darwin" if os.environ["DARWIN_BYTES"] else "userdata"
+          raw = os.environ["DARWIN_BYTES"] or os.environ["USERDATA_BYTES"]
           if not re.fullmatch(r"[0-9]{1,12}", raw):
-              raise SystemExit("darwin_bytes must be a decimal byte count")
+              raise SystemExit(f"{target}_bytes must be a decimal byte count")
           capacity = int(raw)
           if not (16 << 30) <= capacity <= (128 << 30) or capacity % 4096:
-              raise SystemExit("darwin_bytes must be a 4096-byte-aligned Pixel 3 partition size")
+              raise SystemExit(f"{target}_bytes must be a 4096-byte-aligned Pixel 3 partition size")
           # The kernel uses the partition tail for the log, screen capture and file staging.
           reserved = (65536 + 32768 + 1025) * 4096
           size = capacity - reserved
           with open(os.environ["GITHUB_ENV"], "a") as env:
-              env.write(f"ROOT_IMAGE_NAME=darwin.img\nROOT_IMAGE_SIZE={size}\n")
-          print(f"darwin capacity {capacity}, HFS+ image {size}, reserved {reserved} bytes")
+              env.write(f"ROOT_IMAGE_NAME={target}.img\nROOT_IMAGE_SIZE={size}\n")
+          print(f"{target} capacity {capacity}, HFS+ image {size}, reserved {reserved} bytes")
           PY
           else
             printf 'ROOT_IMAGE_NAME=userdata.img\nROOT_IMAGE_SIZE=16g\n' >> "$GITHUB_ENV"
           fi
 
       - uses: actions/download-artifact@v4
-        if: inputs.darwin_bytes != ''
+        if: (inputs.darwin_bytes != '' || inputs.userdata_bytes != '') && inputs.userdata_hardware_run == ''
         with:
           name: ios16-hardware
           path: "${{ runner.temp }}/ios16-hardware"
 
       - uses: actions/download-artifact@v4
-        if: inputs.darwin_bytes != ''
+        if: (inputs.darwin_bytes != '' || inputs.userdata_bytes != '') && inputs.userdata_hardware_run == ''
         with:
           name: ios16-touchid
           path: "${{ runner.temp }}/ios16-hardware/binaries"
+
+      - uses: actions/download-artifact@v4
+        if: inputs.userdata_bytes != '' && inputs.userdata_hardware_run != ''
+        with:
+          name: ios16-hardware
+          path: "${{ runner.temp }}/ios16-hardware"
+          run-id: ${{ inputs.userdata_hardware_run }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@v4
+        if: inputs.userdata_bytes != '' && inputs.userdata_hardware_run != ''
+        with:
+          name: ios16-touchid
+          path: "${{ runner.temp }}/ios16-hardware/binaries"
+          run-id: ${{ inputs.userdata_hardware_run }}
+          github-token: ${{ github.token }}
+
+      - name: Build the upstream camera thumbnail library
+        if: inputs.darwin_bytes != '' || inputs.userdata_bytes != ''
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+        run: bash tools/camera/bluevt/build.sh
 
       - name: Fetch and verify the pinned 20H392 IPSW
         run: |
@@ -245,7 +279,7 @@ jobs:
               087-86698-044.dmg 087-86593-047.dmg 087-86715-047.dmg \
               Firmware/all_flash/DeviceTree.d22ap.im4p
           )
-          if [ -n "$DARWIN_BYTES" ]; then
+          if [ -n "$DARWIN_BYTES$USERDATA_BYTES" ]; then
             python3 .github/scripts/ios16-baseband.py "$ipsw" "$work/baseband"
           fi
           rm "$ipsw"
@@ -301,7 +335,7 @@ jobs:
           work="$RUNNER_TEMP/ios16-root"
           raw="$work/ios16-userdata.raw"
 
-          if [ -n "$DARWIN_BYTES" ]; then
+          if [ -n "$DARWIN_BYTES$USERDATA_BYTES" ]; then
             assets="$RUNNER_TEMP/ios16-hardware"
             mkdir -p work/fw
             ln -s "$assets/vendor/bt" work/fw/bt
@@ -316,7 +350,7 @@ jobs:
             "$raw" "$ROOT_IMAGE_SIZE"
 
           test -s "$raw"
-          if [ -n "$DARWIN_BYTES" ]; then
+          if [ -n "$DARWIN_BYTES$USERDATA_BYTES" ]; then
             test "$(stat -f %z "$raw")" = "$ROOT_IMAGE_SIZE"
           fi
           ls -lh "$raw"
@@ -349,7 +383,10 @@ jobs:
           sudo python3 tools/migration-reset.py "$mnt"
           sudo python3 tools/launchd-restore.py "$mnt" \
             "$donor/System/Library/xpc/launchd.plist" com.apple.mobileassetd
-          if [ -n "$DARWIN_BYTES" ]; then
+          flags="$mnt/private/var/preferences/FeatureFlags/Domain"
+          sudo install -d -m 0755 "$flags"
+          sudo install -o root -g wheel -m 0644 tools/featureflags/SpringBoard.plist "$flags/"
+          if [ -n "$DARWIN_BYTES$USERDATA_BYTES" ]; then
             sudo bash .github/scripts/ios16-hardware-root.sh "$mnt" "$donor" \
               "$RUNNER_TEMP/ios16-hardware" "$work"
           fi
@@ -401,6 +438,10 @@ jobs:
 
           root = Path(sys.argv[1])
           var = root / "private/var"
+          flags = var / "preferences/FeatureFlags/Domain/SpringBoard.plist"
+          assert plistlib.loads(flags.read_bytes())["Jindo"]["Enabled"] is False
+          assert (flags.stat().st_uid, flags.stat().st_gid) == (0, 0)
+          print("SpringBoard status bar: upstream Jindo override verified in writable preferences")
           sentinel = var / "datamigrator/migrate"
           assert sentinel.is_file(), "missing first-boot migration sentinel"
           assert (sentinel.stat().st_uid, sentinel.stat().st_gid) == (501, 501)
@@ -419,6 +460,12 @@ jobs:
           PY
 
           cp "$work/Firmware/all_flash/DeviceTree.d22ap.im4p" "$work/out/DeviceTree.d22ap.im4p"
+          if [ -n "$DARWIN_BYTES$USERDATA_BYTES" ]; then
+            thumb="$mnt/usr/lib/bluevt.dylib"
+            test "$(lipo -archs "$thumb")" = arm64
+            codesign --verify "$thumb"
+            touch "$work/out/camera-thumbnail-library"
+          fi
           echo "assembled root: 16.7.16/20H392, OS and App cryptexes present"
 
       - name: Pack and verify the flash image
@@ -499,7 +546,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pixel3-ios16-dt
-          path: "${{ runner.temp }}/ios16-root/out/DeviceTree.d22ap.im4p"
+          path: |
+            ${{ runner.temp }}/ios16-root/out/DeviceTree.d22ap.im4p
+            ${{ runner.temp }}/ios16-root/out/camera-thumbnail-library
           if-no-files-found: error
 
   boot:
@@ -510,7 +559,7 @@ jobs:
       always() &&
       (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.kernel_run != '')) &&
       ((inputs.userdata_hardware_run != '' && needs.root.result == 'skipped' && needs.hardware.result == 'skipped') ||
-       (inputs.darwin_bytes != '' && needs.root.result == 'success' && needs.hardware.result == 'success') ||
+       ((inputs.darwin_bytes != '' || inputs.userdata_bytes != '') && needs.root.result == 'success') ||
        (inputs.darwin_bytes == '' && (needs.root.result == 'success' ||
         (needs.root.result == 'skipped' && inputs.userdata_run != ''))))
     timeout-minutes: 60
@@ -520,6 +569,7 @@ jobs:
       STOCK_BOOT_SHA256: "5c1ce19e814e2f198baa877a7351306079272fe67e13404e31f3bab213bb506e"
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       DARWIN_BYTES: ${{ inputs.darwin_bytes }}
+      USERDATA_BYTES: ${{ inputs.userdata_bytes }}
       USERDATA_HARDWARE_RUN: ${{ inputs.userdata_hardware_run }}
       BOOT_ARGS: "debug=0xc serial=3 cpus=8 keepsyms=1 rd=ufsroot0 ignition_level=1 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 launchd_unsecure_cache=1"
       HARDWARE_ARGS: >-
@@ -536,9 +586,9 @@ jobs:
           persist-credentials: false
 
       - name: Reject conflicting root inputs
-        if: inputs.userdata_hardware_run != '' && (inputs.darwin_bytes != '' || inputs.userdata_run != '')
+        if: (inputs.userdata_hardware_run != '' && (inputs.darwin_bytes != '' || inputs.userdata_run != '')) || (inputs.userdata_bytes != '' && inputs.userdata_run != '')
         run: |
-          echo 'Use userdata_hardware_run by itself or with kernel_run.' >&2
+          echo 'A userdata hardware build cannot reuse the ordinary root or target darwin.' >&2
           exit 1
 
       - uses: actions/download-artifact@v4
@@ -555,12 +605,12 @@ jobs:
           github-token: ${{ github.token }}
 
       - uses: actions/download-artifact@v4
-        if: inputs.userdata_run == '' && inputs.userdata_hardware_run == ''
+        if: inputs.userdata_run == '' && (inputs.userdata_hardware_run == '' || inputs.userdata_bytes != '')
         with:
           name: pixel3-ios16-dt
           path: "${{ runner.temp }}/ios16-boot/dt"
       - uses: actions/download-artifact@v4
-        if: inputs.userdata_run != '' || inputs.userdata_hardware_run != ''
+        if: inputs.userdata_run != '' || (inputs.userdata_hardware_run != '' && inputs.userdata_bytes == '')
         with:
           name: pixel3-ios16-dt
           path: "${{ runner.temp }}/ios16-boot/dt"
@@ -602,7 +652,7 @@ jobs:
           echo "stock boot sha256 $got"
 
       - uses: actions/download-artifact@v4
-        if: inputs.darwin_bytes != ''
+        if: (inputs.darwin_bytes != '' || inputs.userdata_bytes != '') && inputs.userdata_hardware_run == ''
         with:
           name: ios16-hardware
           path: "${{ runner.temp }}/ios16-hardware"
@@ -634,12 +684,24 @@ jobs:
 
           test "$(lipo -archs "$kernel")" = arm64
           adt=(--ufs --cpus 8 --iphone "$dt")
-          if [ -n "$DARWIN_BYTES" ] || [ -n "$USERDATA_HARDWARE_RUN" ]; then
-            root_partition=darwin
-            if [ -n "$USERDATA_HARDWARE_RUN" ]; then
-              root_partition=userdata
+          if [ -n "$DARWIN_BYTES$USERDATA_BYTES$USERDATA_HARDWARE_RUN" ]; then
+            root_partition=userdata
+            if [ -n "$DARWIN_BYTES" ]; then
+              root_partition=darwin
             fi
             boot_args="$BOOT_ARGS ufsroot=$root_partition $HARDWARE_ARGS"
+            if [ -f "$(dirname "$dt")/camera-thumbnail-library" ]; then
+              python3 - "$kernel" <<'PY'
+          from pathlib import Path
+          import sys
+
+          preset = (b"backboardd:DYLD_INSERT_LIBRARIES=/usr/lib/blueeagl.dylib;"
+                    b"Camera|mediaserverd|assetsd:DYLD_INSERT_LIBRARIES=/usr/lib/bluevt.dylib\0")
+          if preset not in Path(sys.argv[1]).read_bytes():
+              raise SystemExit("The selected kernel lacks the camera thumbnail preset required by this root")
+          PY
+              boot_args="$boot_args bluevt=1"
+            fi
             fw="$RUNNER_TEMP/ios16-hardware/firmware"
             adt+=(--gpu-fw "$fw/a630_gmu.bin" --gpu-sqe "$fw/a630_sqe.fw" --gpu-zap "$fw/a630_zap.mdt"
                   --wlan-fw "$fw" --adsp-fw "$fw" --haptic-fw "$fw" --slpi-fw "$fw"
