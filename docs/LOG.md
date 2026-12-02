@@ -2228,3 +2228,21 @@ software encoder for either; the SDM845 encoder (Venus) has no iOS driver.
 
 **Stability count (2026-11-26).** The 183 test boots of 2026-11-25/26 (each 2-5 min, apps launched in most):
 0 SpringBoard crashes; backboardd crashed (14 times) only in msys4, an experimental Metal build.
+
+**Sensors: SLPI bring-up (0294, 2026-12-02).** `bluesns=2`: the SLPI boots when fastrpcd opens `/dev/blueline-fastrpc`.
+Firmware: `slpi.mdt` + 24 segments from the vendor image (`work/fw/slpi`, ADT node `blueline-slpi` via
+`mkadt.py --slpi-fw`); relocatable, linked at 0x94a00000, loaded at the downstream carve-out 0x98700000.
+- SMEM socinfo (item 137, `kern.blue_socinfo`): id 321 (SDM845) rev 2.1, hw_platform 5, platform_version 0x20028:
+  the production `b1_*` sensor configs apply. fastrpcd's served tree (`tools/sensors/hexagon-put.sh`) gets
+  `sys/devices/soc0/*` from it, hw_platform "OEM".
+- sl1: PAS init_image / mem_setup / auth_and_reset 0, READY after 54 ms, then cpu0 took no interrupt for 3.7 s
+  (WDT panic). Cause: the lcx/lmx proxy votes used aux_len/2 = 16 levels; cmd-db pads the table with zeros, so
+  hlvl 15 was not a level (vlvl 0). rpmhpd ends the table at the first zero after level 0: lcx has 8 levels, lmx 5.
+- sl2 (fixed votes): READY 55 ms, handover 66 ms, proxy votes off; GLINK VERSION 1, channels `fastrpcglink-apps-dsp`,
+  `IPCRTR` open (`glink_ssr`, `LOOPBACK_CTL_DSPS` acked and left); QRTR HELLO from node 9; services 0x42 i90,
+  0x2b, 0xf i48/49, 0x33 i8/12, 0x18 i83, **0x190 (SEE) i0**, 0xe8, 0x421; pd-mapper answers `tms/pdr_enabled`.
+  A few seconds after fastrpcd allocated its first buffer (plain `/dev/pmem` page), cpu0 stopped again
+  (`wait_while_equals32` panic on cpu7, TZ XPU counters 0).
+- Linux and Bergamota give the SLPI only a FastRPC heap hyp-assigned to {HLOS, MSS_MSA, SSC_Q6, ADSP_Q6}
+  (sdm845.dtsi `qcom,vmids`). 0294 now does the same: one 4 MiB `/dev/pmem` kernel buffer, MP_ASSIGN once,
+  fastrpcd allocates with `FRPC_ALLOC` on `/dev/blueline-fastrpc`, and messages whose buffer is outside it are refused.

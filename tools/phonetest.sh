@@ -131,6 +131,7 @@ case " $base $extra " in
 esac
 case " $base $extra " in *" sweetfb_native=1 "*) fw+=(--canvas 1080x2160) ;; esac	# iOS draws the panel's own size
 case " $base $extra " in *" bluecell=1 "*) fw+=(--baseband) ;; esac
+case " $base $extra " in *" bluesns="[12]*) [ -f work/fw/slpi/slpi.mdt ] && fw+=(--slpi-fw work/fw/slpi) ;; esac	# 0294: the SLPI image
 case " $base $extra " in *" sweettouchid="*) fw+=(--mesa) ;; esac	# /arm-io/mesa: Touch ID (0293)	# /baseband: the cellular CommCenter job (0238)
 # /blueline-modemfs: the modem's MCFG files for TFTP (0241), from work/fw/modem/ro (a subset of the vendor
 # image's /rfs/msm/mpss/readonly/vendor; tools/modem-fs.sh)

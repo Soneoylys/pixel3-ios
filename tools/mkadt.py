@@ -279,13 +279,13 @@ def haptic_firmware(d):
     return wmfw, wt
 
 
-def adsp_firmware(d):
-    """adsp.mdt + adsp.b00..bNN from DIR (the vendor image's /firmware): {"mdt": ..., "b00": ...}."""
-    props = {'mdt': open(os.path.join(d, 'adsp.mdt'), 'rb').read()}
+def adsp_firmware(d, name='adsp', segs=16):
+    """NAME.mdt + NAME.b00..bNN from DIR (the vendor image's /firmware): {"mdt": ..., "b00": ...}."""
+    props = {'mdt': open(os.path.join(d, name + '.mdt'), 'rb').read()}
     if props['mdt'][:4] != b'\x7fELF':
-        sys.exit('--adsp-fw %s: adsp.mdt is not an ELF' % d)
-    for i in range(16):
-        f = os.path.join(d, 'adsp.b%02d' % i)
+        sys.exit('--%s-fw %s: %s.mdt is not an ELF' % (name, d, name))
+    for i in range(segs):
+        f = os.path.join(d, '%s.b%02d' % (name, i))
         if os.path.exists(f):
             props['b%02d' % i] = open(f, 'rb').read()
     return props
@@ -320,7 +320,7 @@ def modem_fs(d):
 
 
 def build(qemu=False, cpus=1, seed=None, ufs=False, iphone=None, gpu_fw=None, sqe_fw=None, zap_fw=None,
-          haptic_fw=None, wlan_fw=None, adsp_fw=None, baseband=False, modemfs=None, mesa=False):
+          haptic_fw=None, wlan_fw=None, adsp_fw=None, baseband=False, modemfs=None, mesa=False, slpi_fw=None):
     hw = QEMU if qemu else PHONE
     phandles = iter(range(1, 1 << 16))
 
@@ -499,6 +499,9 @@ def build(qemu=False, cpus=1, seed=None, ufs=False, iphone=None, gpu_fw=None, sq
     if adsp_fw is not None:
         # Read by bsd/dev/blueline_audio.c (0186): loaded into the ADSP's carve-out and started through PAS.
         extra.append(node('blueline-adsp', adsp_fw))
+    if slpi_fw is not None:
+        # Read by bsd/dev/blueline_slpi.c (0294): loaded into the SLPI's carve-out and started through PAS (id 12).
+        extra.append(node('blueline-slpi', slpi_fw))
     if wlan_fw is not None:
         # Read by bsd/dev/blueline_wifi.c (0167): served to the modem's WLAN PD over TFTP, and the board file.
         extra.append(node('blueline-wlan', {'wlanmdsp': wlan_fw[0], 'bdwlan': wlan_fw[1]}))
@@ -528,6 +531,8 @@ if __name__ == '__main__':
                     help='with --gpu-fw: the "sqe-firmware" to add (default auto: vendor/ copy, else linux-firmware)')
     ap.add_argument('--gpu-zap', default='auto', metavar='auto|none|PATH.mdt',
                     help='with --gpu-fw: the "zap-elf" to add (default auto: DIR/vendor/a630_zap.mdt + .bNN)')
+    ap.add_argument('--slpi-fw', metavar='DIR',
+                    help='add /blueline-slpi: DIR/slpi.mdt and slpi.bNN (from vendor /firmware; xnu 0294)')
     ap.add_argument('--adsp-fw', metavar='DIR',
                     help='add /blueline-adsp: DIR/adsp.mdt and adsp.bNN (from vendor /firmware)')
     ap.add_argument('--wlan-fw', metavar='DIR',
@@ -562,10 +567,11 @@ if __name__ == '__main__':
     haptic_fw = haptic_firmware(a.haptic_fw) if a.haptic_fw else None
     wlan_fw = wlan_firmware(a.wlan_fw) if a.wlan_fw else None
     adsp_fw = adsp_firmware(a.adsp_fw) if a.adsp_fw else None
+    slpi_fw = adsp_firmware(a.slpi_fw, 'slpi', 32) if a.slpi_fw else None
     modemfs = modem_fs(a.modem_fs) if a.modem_fs else None
     root = build(a.qemu, a.cpus, ufs=a.ufs, iphone=a.iphone, gpu_fw=gpu_fw, sqe_fw=sqe_fw, zap_fw=zap_fw,
                  haptic_fw=haptic_fw, wlan_fw=wlan_fw, adsp_fw=adsp_fw, baseband=a.baseband,
-                 modemfs=modemfs[0] if modemfs else None, mesa=a.mesa)
+                 modemfs=modemfs[0] if modemfs else None, mesa=a.mesa, slpi_fw=slpi_fw)
     blob = serialize(root)
     open(a.out, 'wb').write(blob)
     if a.dump:
