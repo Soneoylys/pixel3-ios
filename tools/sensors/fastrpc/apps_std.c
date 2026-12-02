@@ -57,13 +57,18 @@ struct dent {
  */
 static int dent_rank(const char *n)
 {
-	if (!strncmp(n, "tcs3701", 7))
-		return 0;
-	if (!strncmp(n, "lsm6dsr", 7))
-		return 1;
+	/* Pixel 3 (sl3: the same fatal 8 s after the registry read, Pixel 5 names ranked): the SAR (CHRE's sar.cc
+	 * waits for it), proximity/light, the IMU, then the framework's items; b1_ (this board) before others. */
+	static const char *const first[] = { "sx932x", "tmd2725", "bmi160", "lis2mdl", "bmp380" };
+	const char *m = !strncmp(n, "b1_", 3) ? n + 3 : !strncmp(n, "b1c1_", 5) ? n + 5 : n;
+	int board = m != n ? 0 : 1;
+
+	for (int i = 0; i < (int)(sizeof(first) / sizeof(first[0])); i++)
+		if (!strncmp(m, first[i], strlen(first[i])))
+			return 2 * i + board;
 	if (!strncmp(n, "sns_", 4))
-		return 2;
-	return 3;
+		return 20;
+	return 21;
 }
 
 static int dent_cmp(const void *a, const void *b)

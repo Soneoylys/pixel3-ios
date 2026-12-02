@@ -152,7 +152,7 @@ static uint8_t *dsp_arg(const struct frpc_msg *m, unsigned i, uint64_t *len)
 	*len = rd64(meta + 16 * i + 8);
 	if (*len == 0)
 		return NULL;
-	CHECK(page >> 32 == 3);
+	CHECK(page >> 32 == FRPC_SESSION);
 	return ram + ((page & 0xffffffffull) - RAM_BASE) + (pv & 0xfff);
 }
 
@@ -263,7 +263,7 @@ static int f_send(void *c, const struct frpc_msg *m)
 		return -1;
 	}
 	last = *m;
-	CHECK(m->addr >> 32 == 3 && (m->addr & 0xfff) == 0 && m->size % 4096 == 0 && m->size >= 4096);
+	CHECK(m->addr >> 32 == FRPC_SESSION && (m->addr & 0xfff) == 0 && m->size % 4096 == 0 && m->size >= 4096);
 	if (m->handle == 1 && REMOTE_SCALARS_METHOD(m->sc) == 0) {	/* INIT_ATTACH(_SNS) */
 		p = dsp_arg(m, 0, &len);
 		CHECK(len == 4 && (int32_t)rd32(p) == 4242);
@@ -275,7 +275,7 @@ static int f_send(void *c, const struct frpc_msg *m)
 		p = dsp_arg(m, 0, &len);
 		CHECK(len == 24 && rd32(p + 16) == (method == 2 ? 1u : 16u));
 		p = dsp_arg(m, 1, &len);
-		CHECK(len == 16 && rd64(p) >> 32 == 3 && rd64(p + 8) == 8192);
+		CHECK(len == 16 && rd64(p) >> 32 == FRPC_SESSION && rd64(p + 8) == 8192);
 		p = dsp_arg(m, 2, &len);
 		if (method == mmap_fail_method) {
 			answer(m->ctx, 0x4e, 0, 0);
@@ -568,10 +568,11 @@ static void test_apps_std(void)
 	out[0] = B(&dh, 8);
 	CHECK(call(as, 26, in, out) != 0);
 
-	/* readdir order: tcs3701*, lsm6dsr*, sns_* first, then by name */
+	/* readdir order (Pixel 3): sx932x, tmd2725, bmi160, lis2mdl, bmp380 (b1_/b1c1_ first), sns_*, then by name */
 	{
-		static const char *names[] = { "bmp380_0", "sns_cm", "tcs3701_0.prox", "lsm6dsr_0", "abc", "tcs3701_0", "sns_amd" };
-		static const char *want[] = { "tcs3701_0", "tcs3701_0.prox", "lsm6dsr_0", "sns_amd", "sns_cm", "abc", "bmp380_0" };
+		static const char *names[] = { "bmp380_0", "sns_cm", "b1_tmd2725_0", "bmi160_0", "abc", "b1_sx932x_0", "sns_amd" };
+		static const char *want[] = { "b1_sx932x_0", "b1_tmd2725_0", "bmi160_0", "bmp380_0", "sns_amd", "sns_cm", "abc",
+		    "lsm6dsr_0" /* an earlier test's */ };
 		char rel[256];
 		unsigned k;
 
@@ -590,10 +591,10 @@ static void test_apps_std(void)
 			CHECK(call(as, 28, in, out) == 0);
 			if (de.eof)
 				break;
-			CHECK(k < 7 && !strcmp(de.name, want[k]));	/* exactly this order, nothing else */
+			CHECK(k < 8 && !strcmp(de.name, want[k]));	/* exactly this order, nothing else */
 			k++;
 		}
-		CHECK(k == 7 && de.eof);
+		CHECK(k == 8 && de.eof);
 		CHECK(call(as, 27, in, out) == 0);
 	}
 

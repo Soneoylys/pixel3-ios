@@ -2246,3 +2246,11 @@ Firmware: `slpi.mdt` + 24 segments from the vendor image (`work/fw/slpi`, ADT no
 - Linux and Bergamota give the SLPI only a FastRPC heap hyp-assigned to {HLOS, MSS_MSA, SSC_Q6, ADSP_Q6}
   (sdm845.dtsi `qcom,vmids`). 0294 now does the same: one 4 MiB `/dev/pmem` kernel buffer, MP_ASSIGN once,
   fastrpcd allocates with `FRPC_ALLOC` on `/dev/blueline-fastrpc`, and messages whose buffer is outside it are refused.
+- sl3 (assigned heap): MP_ASSIGN 0, the phone stays up. fastrpcd served 1000+ calls: the SLPI listed the 35
+  configs, chose the `b1_*` variants for platform_version 0x20028 (SAR polled every 250 ms), and wrote its parsed
+  registry under `persist/sensors/registry/registry` (userdata). 8 s later: SMP2P fatal, crash reason
+  `err_qdi.c:456:EF:sensor_process:1:sar.cc:27:chre_utils fatal` (firmware strings: "Failed to initialize ASH SEE
+  helper"). ios-redfin saw the same on the Pixel 5: CHRE's SEE helper gives up if its sensors are not published
+  within seconds; its fastrpcd lists the needed sensors first. Our ranking still had the Pixel 5 parts; now
+  sx932x, tmd2725, bmi160, lis2mdl, bmp380 (board `b1_`/`b1c1_` first), then `sns_*`.
+
