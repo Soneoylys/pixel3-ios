@@ -107,12 +107,28 @@ jobs:
             test "$(lipo -archs "$binary")" = arm64
             codesign --verify "$binary"
           done
-      - name: Prepare the iPhone 8 biometric driver
-        run: |
-          work="$RUNNER_TEMP/ios16-hardware"
-          bash .github/scripts/ios16-touchid-donor.sh "$work/touchid" "$work/out/binaries/libBKDM1.dylib"
       - uses: actions/upload-artifact@v4
         with:
           name: ios16-hardware
           path: "${{ runner.temp }}/ios16-hardware/out/"
+          if-no-files-found: error
+
+  touchid:
+    name: Prepare the iPhone 8 biometric driver
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Relink the pinned iOS 16 module
+        run: |
+          work="$RUNNER_TEMP/ios16-touchid"
+          bash .github/scripts/ios16-touchid-donor.sh "$work" "$work/out/libBKDM1.dylib"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios16-touchid
+          path: "${{ runner.temp }}/ios16-touchid/out/libBKDM1.dylib"
           if-no-files-found: error

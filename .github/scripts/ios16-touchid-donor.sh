@@ -21,7 +21,8 @@ tar -xf "$archive" -C "$work/tools"
 ipsw_tool=$(find "$work/tools" -type f -name ipsw -print -quit)
 test -x "$ipsw_tool"
 python3 -m venv "$work/venv"
-"$work/venv/bin/python" -m pip install 'DyldExtractor==2.2.2'
+# Capstone 4, required by DyldExtractor, imports pkg_resources at runtime.
+"$work/venv/bin/python" -m pip install 'setuptools==80.9.0' 'DyldExtractor==2.2.2'
 export PATH="$(dirname "$ipsw_tool"):$work/venv/bin:$PATH"
 export DYLDEX="$work/venv/bin/dyldex"
 

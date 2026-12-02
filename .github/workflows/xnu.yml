@@ -216,6 +216,12 @@ jobs:
           name: ios16-hardware
           path: "${{ runner.temp }}/ios16-hardware"
 
+      - uses: actions/download-artifact@v4
+        if: inputs.darwin_bytes != ''
+        with:
+          name: ios16-touchid
+          path: "${{ runner.temp }}/ios16-hardware/binaries"
+
       - name: Fetch and verify the pinned 20H392 IPSW
         run: |
           set -euo pipefail
