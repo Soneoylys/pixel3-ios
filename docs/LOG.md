@@ -2294,4 +2294,10 @@ Firmware: `slpi.mdt` + 24 segments from the vendor image (`work/fw/slpi`, ADT no
   orientation; Apple vendor page 0xff00 usages) and `/dev/redwood-motion`, which sensd `--daemon` feeds.
   Changes: off unless `sweetmotion=MASK` (redfin defaulted to 0x77), init next to `blueline_slpi_start`.
   `tools/sensors/launchd-add.py --sensd` adds redfin's sensd job. Not yet run on the phone.
+- **sl13 (0295/0296, `sweetmotion=0x77`, fastrpcd + sensd launchd jobs): the sensors reach iOS.** sensd
+  `--daemon` found all six 2 s after start; iOS opened every registered service (accel, gyro, ALS, compass,
+  pressure, orientation: 1 client each; prox left out as redfin advises). ALS: ReportInterval 100 ms set by iOS,
+  209 events (0 lux: dark room at night). Orientation: sensd posted 5 (face up) to locationd. Accel/gyro/compass/
+  pressure: clients but no rate asked yet (no app using CoreMotion). Not yet seen: a rotation (needs the phone
+  turned by hand) and the backlight following the ALS (kmsg wraps; recheck with a lit room).
 
