@@ -47,7 +47,8 @@ jobs:
         run: |
           # LLVM 21 and glslang have no Intel Sequoia Homebrew bottles.
           mamba="$RUNNER_TEMP/micromamba"
-          curl --fail --silent --show-error --location --retry 3 --output "$mamba" \
+          curl --fail --silent --show-error --location --retry 6 --retry-all-errors \
+            --connect-timeout 15 --output "$mamba" \
             https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-osx-64
           echo "8421462a1ef1df9f7acd114f9e2a24c1332ce4f4e29f44465b4acb44e2755172  $mamba" | shasum -a 256 -c -
           chmod +x "$mamba"

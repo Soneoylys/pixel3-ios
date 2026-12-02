@@ -12,6 +12,11 @@ for library in bluegl bluevk blueeagl blueeagl-gl bluemetal libBKDM1; do
   install -m 0755 "$bin/$library.dylib" "$root/usr/lib/"
 done
 ditto "$bin/BlueMetal.bundle" "$root/System/Library/Extensions/BlueMetal.bundle"
+metal="$root/System/Library/Extensions/BlueMetal.bundle"
+audio="$root/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver"
+# Artifact download gives every file mode 0644. Restore the bundle entry points.
+chown -R 0:0 "$metal" "$audio"
+chmod 0755 "$metal/BlueMetal" "$audio/RedwoodAudio"
 install -d -m 0755 "$root/usr/local/bin" "$root/usr/local/etc"
 printf 'mediaserverd\n' > "$root/usr/local/etc/bluemetal.procs"
 for program in fastrpcd sensd sweetfpcd fpcd_start qseeprobe; do
