@@ -1,4 +1,4 @@
-# Roadmap (2026-11-27)
+# Roadmap (2026-12-02)
 
 The areas not yet working, with the cheapest known route for each. Estimates assume the 1-3 min automated
 boot test. These are plans, not results: the tracker and LOG.md record only what was shown.
@@ -11,7 +11,7 @@ boot test. These are plans, not results: the tracker and LOG.md record only what
 | Cellular control, SMS | deferred (2026-11-27) | 0238-0240 (`bluecell=1`): ABM boots the modem (cell4), CommCenter talks QMI to it (UIM, NAS, WDS, DMS); card status reads "SIM absent". Next: SIM detected, NAS registration, SMS | 2-4 days |
 | Mobile data | more work | IPA v3.5.1 + GSI (Linux `drivers/net/ipa` has SDM845) | +4-6 days |
 | Bluetooth | in progress | WCN3990 on a GENI UART (FIFO mode), init as Linux `btqca.c` / `hci_qca.c` (GPL: reimplement or keep in userland). Bring-up plan: [bluetooth.md](bluetooth.md) (2026-11-29); controller up (0255/0256, mem19-20): /dev/bluebt plus userland `btup` load the stock rampatch and NVM at 3.2 Mbaud in ~1 s; HCI Reset works, firmware reports 5.0. bluetoothd connected (0257 + `btup --bridge`, mem21-22, ported from ios-redfin): init completes, powered on, LE scan receives advertisements after two WCN3990-specific fixes (legacy-only LE, public own address). Settings > Bluetooth on and discoverable (mem27: MobileGestalt `bluetooth` answered true in the cache, `tools/mgcache.py`); RX through the SE6 interrupt into a ring (0258), no lost bytes under scan load. Classic paging and inquiry work: Settings lists a discoverable Mac (mem30-31, `btup --probe`); pairing with it is stored across a reboot (mem32). Per-phone BD_ADDR set from the boot-args (mem60: shim derives it from the serial, btup sends 0xFC14); 0264 fixed intermittent rampatch write timeouts. On by default since 0265 (mem61). Next: audio. UniXNU/QcaBluetooth (fa52814) is WCN7850 on iPadOS 27 with Linux code in its kernel and a patched bluetoothd; reusable as design (UART.SK pipe, BlueTool XPC stand-in, Type0 capabilities), not as code; iOS 16 bluetoothd transport still to check | 2-4 days |
-| Sensors / CoreMotion | heaviest | iOS side known (0135 HID usages); hardware behind the SLPI: boot it (0186 loader), FastRPC sensor registry (never write persist), QMI sensor client | ~1 week |
+| Sensors / CoreMotion | in progress | 0294 (`bluesns=2`): SLPI (PAS 12), GLINK `dsps`, QRTR, pd-mapper, hyp-assigned FastRPC heap, SMP2P `sleepstate` (bit 12; without it CHRE dies 10 s in); ios-redfin `tools/sensors` fastrpcd (launchd KeepAlive job) + sensd. **sl12: BMI160 accel/gyro, TMD2725 light/prox, LIS2MDL mag, BMP380 pressure all stream, SLPI stable. sl13: 0295/0296 (redfin 0971/0972) HID services opened by iOS, ALS 10 Hz to CoreBrightness, orientation posted.** Left: rotation and auto-brightness checked by hand, prox (backboardd), default-on | +1-2 days |
 | Auto-brightness | after sensors | ALS over the same SLPI stream to HID (0xff00/4) | +0.5 day |
 | Microphone | hard-ish | SLIMbus NGD + WCD934x + AFE TX port, input stream in the audio HAL | 3-5 days |
 | Video decode | works (software) | `tools/camera/vtdec` (mem9): VTDecompressionSession, software decoders, async: H.264 720p 110 fps, 1080p 51 fps; HEVC 1080p 65 fps (sync: 17 / 11 / 35). Left: playback in apps (AVPlayer) | - |
@@ -26,6 +26,25 @@ boot test. These are plans, not results: the tracker and LOG.md record only what
 Also: memory pressure is normal with Camera open since 0248 (XNU 3.3 GiB, was 2.2 GiB; warning before), but
 Photos' thumbnail job still does not run; overnight soak (wired memory, BO pool, daemon restarts); battery shows charging after unplug; app
 reinstall does not work.
+
+## Leads from other ports (survey 2026-12-02)
+
+Read-only survey of the iOSOnAnd tracker's repos. Licence decides use: MIT/BSD/Apache copy with attribution,
+APSL into the XNU patch series with notices kept, GPL or no licence as reference only.
+
+| Gap | Lead | Licence | Evidence |
+|---|---|---|---|
+| Cellular "SIM absent" | DC28088/ios-sweet `xnu/patches/0186-0191` (same SweetBaseband/QcomBaseband as 0238): private-QMI SIM activation, bridge queue 64 -> 1024, PRI version TLV 0x40, early WDS bind hold; NOTES: stale MobileGestalt HasBaseband cache | BSD-2 | SIM registered, outgoing call connected |
+| Mobile data | kiwiiiii-eth/hakios-xnu-kernel (OnePlus 6T, SDM845) `drivers/modem/hakios.ipa.c` (IPA v3.5.1 + GSI 1.3), `hakios.qmux.c`, native `pdp_ip*`; order DPM open -> WDA data format -> WDS bind | APSL (drivers), MIT (userland) | IPv4/IPv6 30 min session |
+| SDM845 pitfalls | kiwiiiii-eth/hakios-fajita `docs/hard-parts.md`: modem asserts in LTE downlink without IPA (takes Wi-Fi down), IPA v4.11 offsets hang the bus, QDSP6SS access after MBA takes over crashes the SoC | MIT | porter's notes |
+| Sensors | ry-diffusion/Bergamota `docs/SENSORS_SLPI.md`, `xnu/patches-11215/1137-1154` (in-kernel FastRPC file server + SEE client) | MIT | 5 sensors streaming, rotation |
+| GPS to locationd | hakios-xnu-kernel `userland/src/gnssfeed.m` (`CLSimulationManager`, `com.apple.locationd.simulation`) | MIT | Maps position |
+| Bluetooth audio | hakios-xnu-kernel `drivers/bluetooth/hakios.bthci.c` (answers Broadcom vendor commands locally), `userland/src/inject_bt.c` | APSL / MIT | AirPods A2DP |
+| Lock-screen glitches | ry-diffusion/Chlorophyll `patches/`, `docs/FIXES.md`: fd6 framebuffer-fetch barrier order, sysmem for draws that fetch a colour attachment (GMEM returns zeros), scissor, cleared DontCare attachments, GEM-handle purge retry | MIT (README; no LICENSE file: ask first) | per-fix phone checks |
+| Bold Text / SpringBoard on Metal | DC28088 NOTES 2026-11-27 (`metal_profile=1`, bicubic samplers as linear), Chlorophyll (`CI_USE_MTL_DAG_FOR_CIKL_SRC=0`, `CA_USE_CGTEXTUREDATA=0`) | BSD-2 / MIT | SpringBoard on GPU 3.5+ min |
+| Hotspot | hakios-xnu-kernel `userland/src/hotspot.c` (pf NAT via `pdp_ip0`) | MIT | Beta 0.8.1 |
+| Boot-args > 607 bytes | Bergamota 1145 + mkpayload: overflow in `/chosen`, merged by the kernel | MIT | in daily use |
+| Widgets "Waiting..." | Bergamota `tools/bergamotanet/lsplug.m` + 1155/1157 (per-pid sandbox container path) | MIT | widgets render |
 
 ## Order
 

@@ -86,7 +86,7 @@ partition.
 | USB | Device mode (DWC3, CDC-ECM) with `sweetusb=2`: a live kernel log, file and command servers, and `bluesh` for running programs on the phone |
 | Logs | The kernel console in a ring on `userdata`, read from LineageOS recovery, or live over USB |
 
-**Not working yet:** the UI on Metal (backboardd still uses GL; Metal and `CARenderer` work for processes that opt in), 5 GHz Wi-Fi, microphone, the camera in iOS, Bluetooth audio, cellular data, sensors, Face ID / SEP (and so
+**Not working yet:** the UI on Metal (backboardd still uses GL; Metal and `CARenderer` work for processes that opt in), 5 GHz Wi-Fi, microphone, the camera in iOS, Bluetooth audio, cellular data, sensors by default (test boots with `bluesns=2 sweetmotion=0x77` stream all six into iOS HID services; rotation not checked by hand yet), Face ID / SEP (and so
 FairPlay: App Store apps).
 
 ## Roadmap

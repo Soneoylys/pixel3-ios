@@ -1,0 +1,2273 @@
+pixel3 0294: the SLPI (sensor low-power island): PAS boot, GLINK dsps edge, QRTR + pd-mapper,
+/dev/blueline-qrtr (ios-redfin 0956 ABI) and /dev/blueline-fastrpc (0950 ABI, physical buffers from a 4 MiB heap
+hyp-assigned to HLOS/MSS/SSC/ADSP as Linux sdm845 fastrpc); boot-arg bluesns=1|2; kern.blue_slpi (with the
+last crash reason), kern.blue_slpi_services, kern.blue_socinfo.
+diff -ruN a/bsd/conf/files b/bsd/conf/files
+--- a/bsd/conf/files	2026-12-02 22:28:44
++++ b/bsd/conf/files	2026-12-02 22:28:44
+@@ -126,6 +126,7 @@
+ bsd/dev/blueline_haptic.c		standard
+ bsd/dev/blueline_audio.c		standard
+ bsd/dev/blueline_audio_apr.c		standard
++bsd/dev/blueline_slpi.c		standard
+ bsd/dev/blueline_camera_probe.c		standard
+ bsd/dev/sweet_usb.c			standard
+ bsd/dev/sweet_poke.c			standard
+diff -ruN a/bsd/dev/blueline_pmem.c b/bsd/dev/blueline_pmem.c
+--- a/bsd/dev/blueline_pmem.c	2026-12-02 22:50:37
++++ b/bsd/dev/blueline_pmem.c	2026-12-02 22:50:37
+@@ -121,6 +121,7 @@
+ static struct {
+ 	vm_offset_t va;
+ 	uint64_t pa, size;
++	bool kernel;	/* 0294: a kernel driver's (the SLPI's FastRPC heap): PMEM_FREE refuses it */
+ } pm_alloc[PMEM_LIST_MAX];
+ 
+ static LCK_GRP_DECLARE(blueline_pmem_grp, "blueline_pmem");
+@@ -356,6 +357,29 @@
+ 	return 0;
+ }
+ 
++/*
++ * 0294: a buffer for a kernel driver that userland then reaches with pread/pwrite like its own (the SLPI's
++ * FastRPC heap, hyp-assigned to the DSPs by blueline_slpi.c): contiguous, zeroed, below 4 GB, never freed.
++ */
++int blueline_pmem_kalloc(uint64_t size, uint64_t *pa);
++int
++blueline_pmem_kalloc(uint64_t size, uint64_t *pa)
++{
++	struct pmem_alloc a = { .size = size, .align = PAGE_SIZE, .pa = 0 };
++	lck_mtx_lock(&blueline_pmem_lock);
++	int err = pm_do_alloc(&a, true);
++	if (!err) {
++		for (int i = 0; i < PMEM_LIST_MAX; i++) {
++			if (pm_alloc[i].va && pm_alloc[i].pa == a.pa) {
++				pm_alloc[i].kernel = true;
++			}
++		}
++		*pa = a.pa;
++	}
++	lck_mtx_unlock(&blueline_pmem_lock);
++	return err;
++}
++
+ static int
+ pm_ioctl(__unused dev_t dev, u_long cmd, caddr_t data, __unused int flag, __unused struct proc *p)
+ {
+@@ -371,6 +395,10 @@
+ 		err = ENOENT;
+ 		for (int i = 0; i < PMEM_LIST_MAX; i++) {
+ 			if (pm_alloc[i].va && pm_alloc[i].pa == pa) {
++				if (pm_alloc[i].kernel) {
++					err = EPERM;
++					break;
++				}
+ 				pm_set_wimg(pm_alloc[i].va, (vm_size_t)pm_alloc[i].size, VM_WIMG_DEFAULT);	/* 0292 */
+ 				kmem_free(kernel_map, pm_alloc[i].va, (vm_size_t)pm_alloc[i].size);
+ 				pm_alloc[i].va = 0;
+diff -ruN a/bsd/dev/blueline_slpi.c b/bsd/dev/blueline_slpi.c
+--- a/bsd/dev/blueline_slpi.c	1970-01-01 10:00:00
++++ b/bsd/dev/blueline_slpi.c	2026-12-03 00:49:12
+@@ -0,0 +1,2187 @@
++/*
++ * Pixel 3 (blueline): the SLPI, the sensor low-power island (patch 0294). Off unless bluesns=N.
++ *
++ * The phone's sensors (BMI160 accel+gyro, TMD2725 light+proximity, LIS2MDL compass, BMP380 pressure) hang off
++ * the SLPI's own I2C/I3C buses; Android reaches them through Qualcomm's SEE (QMI service 400) on the SLPI. This
++ * file is the kernel side of that path, as ios-redfin (MIT, DenialOfGravity/ios-redfin: sweet_adsp.c patches
++ * 0950/0951/0956) does it for the Pixel 5's ADSP, here for SDM845's SLPI:
++ *
++ *   bluesns=1  boot the SLPI at start-up
++ *   bluesns=2  boot it when /dev/blueline-fastrpc is first opened (fastrpcd up before the sensors ask for
++ *              their configuration and registry; without the file service they give up after ~10 s)
++ *
++ *   1. Boot as mainline qcom_q6v5_pas.c (sdm845-slpi-pas): firmware slpi.mdt + slpi.bNN from the ADT
++ *      (/blueline-slpi, tools/mkadt.py --slpi-fw), AOP load_state "slpi", proxy votes on LCX and LMX (RPMh
++ *      ARC, highest level, dropped after the handover), TrustZone PAS id 12 (init_image, mem_setup over the
++ *      carve-out 0x98700000 + 20 MiB, auth_and_reset), SMP2P items 481 in / 430 out (remote pid 3, APCS IPC
++ *      bit 26), "ready" within 5 s. Crash reason: SMEM item 424.
++ *   2. GLINK on the "dsps" edge (qcom_glink_smem.c): SMEM items 478/479/480 in the apps-SLPI partition,
++ *      doorbell APCS IPC bit 24, interrupt SPI 170. Channels: IPCRTR (QRTR) and fastrpcglink-apps-dsp.
++ *   3. QRTR: HELLO, the SLPI's servers (kern.blue_slpi_services), lookups, and pd-mapper (QMI service 0x40,
++ *      mainline qcom_pd_mapper.c's sdm845 table, the SLPI domains at instance 90).
++ *   4. /dev/blueline-qrtr: one QRTR port of ours per open (redfin 0956's ABI): write/read
++ *      { u32 node; u32 port; u8 data[]; }, ioctl QRTR_LOOKUP, select().
++ *   5. /dev/blueline-fastrpc: one opener; write() one 40-byte FastRPC message (smq_msg) to the SLPI, read()
++ *      its answers (blocking unless O_NONBLOCK; ENOTCONN before the channel is open, ECONNRESET after the
++ *      SLPI went down). No SMMU on this path (mainline's sdsp compute-cb has no iommus): buffer addresses
++ *      are physical, session 0; userland allocates them with /dev/pmem PMEM_ALLOC32 (bluepmem=1).
++ *
++ * Boot-args: bluesns_qlog=1 logs every QRTR control packet and datagram (first 300); bluesns_irq=0 polls.
++ * Log prefix "BLUE SNS:". Nothing here writes outside the SLPI's carve-out, SMEM and the APCS doorbell.
++ */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/conf.h>
++#include <sys/errno.h>
++#include <sys/fcntl.h>
++#include <sys/ioccom.h>
++#include <sys/proc.h>
++#include <sys/select.h>
++#include <sys/sysctl.h>
++#include <sys/uio.h>
++#include <sys/vnode.h>
++#include <miscfs/devfs/devfs.h>
++#include <kern/locks.h>
++#include <kern/clock.h>
++#include <kern/kalloc.h>
++#include <kern/thread.h>
++#include <kern/sched_prim.h>
++#include <mach/mach_time.h>
++#include <machine/machine_routines.h>
++#include <arm/caches_internal.h>
++#include <vm/pmap.h>
++#include <vm/vm_kern.h>
++#include <pexpert/pexpert.h>
++#include <pexpert/device_tree.h>
++#include <libkern/libkern.h>
++#include <os/atomic_private.h>
++#include "blueline_scm.h"
++
++extern void IOSleep(unsigned int milliseconds);
++extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++extern vm_offset_t ml_io_map_unmappable(vm_offset_t, vm_size_t, uint32_t);
++extern void ml_io_unmap(vm_offset_t, vm_size_t);
++extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
++extern bool blueline_smem_lock(void);		/* blueline_wifi.c (0186) */
++extern void blueline_smem_unlock(void);
++extern int blueline_qmp_send(const char *msg);
++extern uint32_t blueline_cmddb_addr(const char *id);		/* blueline_touch.c */
++extern uint32_t blueline_cmddb_aux(const char *id, uint8_t *buf, uint32_t max);
++extern int blueline_rpmh_write(const uint32_t *addr, const uint32_t *data, int n);
++extern bool sweet_spi_attach(uint32_t intid, bool edge, void (*fn)(void *arg), void *arg);
++void blueline_slpi_start(void);
++
++#define SMEM_PA			0x86000000u
++#define SMEM_SIZE		0x200000u
++#define SMEM_TOC		(SMEM_SIZE - 0x1000u)
++#define SMEM_TOC_MAGIC		0x434f5424u	/* "$TOC" */
++#define SMEM_PRT_MAGIC		0x54525024u	/* "$PRT" */
++#define SMEM_CANARY		0xa5a5u
++#define SMEM_HOST_APPS		0u
++#define SMEM_HOST_SLPI		3u
++#define SMEM_HOST_GLOBAL	0xfffeu
++#define SMEM_ITEM_CRASH		424u
++#define APCS_PA			0x17990000u
++#define APCS_IPC		0x0cu
++#define IPC_SLPI_GLINK		24u
++#define IPC_SLPI_SMP2P		26u
++#define GL_INTID		(32u + 170u)
++#define TCSR_MUTEX3_PA		0x01f43000u
++#define APPS_PROC_ID		1u
++#define SMP2P_OUT		430u
++#define SMP2P_IN		481u
++#define SMP2P_MAGIC		0x504d5324u	/* "$SMP" */
++#define SMP2P_ENTRIES		16u
++#define SMP2P_SIZE		(20u + 20u * SMP2P_ENTRIES)
++#define SMP2P_FATAL		(1u << 0)
++#define SMP2P_READY		(1u << 1)
++#define SMP2P_HANDOVER		(1u << 2)
++#define SLPI_PAS_ID		12u
++#define SLPI_MEM_PA		0x98700000ull	/* blueline's downstream carve-out (docs/LOG.md, 27 carve-outs) */
++#define SLPI_MEM_SIZE		0x1400000u
++#define SLPI_SEGS		32
++#define SVC_PIL			0x02u
++#define PAS_INIT_IMAGE		0x01u
++#define PAS_MEM_SETUP		0x02u
++#define PAS_AUTH_RESET		0x05u
++#define COPY_WINDOW		0x100000u
++
++static int sns_mode;
++static int sns_qlog_left;
++static LCK_GRP_DECLARE(sns_grp, "blueline_slpi");
++
++static struct {
++	vm_offset_t smem, apcs, mutex;
++	uint32_t pa_off, pa_size, pa_cl;	/* the apps-SLPI partition */
++	uint32_t pg_off, pg_size, pg_cl;	/* the global one */
++	uint32_t out_off;
++	int state;				/* 0 off, 1 booting, 2 up, 3 failed, 4 crashed */
++	uint32_t booting;
++} sl;
++
++static const char *const sl_state_name[] = { "off", "booting", "up", "failed", "crashed" };
++
++static inline uint32_t
++rd(vm_offset_t a)
++{
++	return *(volatile uint32_t *)a;
++}
++
++static inline void
++wr(vm_offset_t a, uint32_t v)
++{
++	*(volatile uint32_t *)a = v;
++}
++
++static uint16_t
++rd16(vm_offset_t a)
++{
++	return (uint16_t)(rd(a & ~(vm_offset_t)3) >> (8 * (a & 2)));
++}
++
++static uint64_t
++ms_abs(uint32_t ms)
++{
++	uint64_t t;
++	nanoseconds_to_absolutetime((uint64_t)ms * NSEC_PER_MSEC, &t);
++	return t;
++}
++
++static uint32_t
++ms_since(uint64_t t0)
++{
++	uint64_t ns;
++	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++	return (uint32_t)(ns / NSEC_PER_MSEC);
++}
++
++/* ---- 1. SMEM, SMP2P, PAS (as blueline_audio.c's for the ADSP, here for host 3) ---- */
++
++static void
++smem_parts(void)
++{
++	vm_offset_t toc = sl.smem + SMEM_TOC;
++	if (rd(toc) != SMEM_TOC_MAGIC) {
++		printf("BLUE SNS: smem: no $TOC\n");
++		return;
++	}
++	uint32_t n = MIN(rd(toc + 8), 32u);
++	for (uint32_t i = 0; i < n; i++) {
++		vm_offset_t e = toc + 32 + 48 * i;
++		uint32_t off = rd(e), size = rd(e + 4), hosts = rd(e + 12), cl = rd(e + 16);
++		uint32_t h0 = hosts & 0xffffu, h1 = hosts >> 16;
++		if (!off || !size || off >= SMEM_SIZE || size > SMEM_SIZE - off) {
++			continue;
++		}
++		/* only partitions with apps in them: the others stall the bus */
++		bool slpi = (h0 == SMEM_HOST_APPS && h1 == SMEM_HOST_SLPI) || (h1 == SMEM_HOST_APPS && h0 == SMEM_HOST_SLPI);
++		bool global = h0 == SMEM_HOST_GLOBAL && h1 == SMEM_HOST_GLOBAL;
++		if ((!slpi && !global) || rd(sl.smem + off) != SMEM_PRT_MAGIC) {
++			continue;
++		}
++		if (slpi) {
++			sl.pa_off = off, sl.pa_size = size, sl.pa_cl = cl ? cl : 64;
++		} else {
++			sl.pg_off = off, sl.pg_size = size, sl.pg_cl = cl ? cl : 64;
++		}
++		printf("BLUE SNS: smem partition %s at %#x+%#x\n", slpi ? "apps-slpi" : "global", SMEM_PA + off, size);
++	}
++}
++
++/* An item in a private partition: the offset of its data from SMEM_PA, 0 if absent. */
++static uint32_t
++smem_find(uint32_t poff, uint32_t psize, uint32_t pcl, uint32_t item, uint32_t *size)
++{
++	if (!poff) {
++		return 0;
++	}
++	vm_offset_t p = sl.smem + poff;
++	uint32_t fu = rd(p + 12), fc = rd(p + 16);
++	if (fu > psize || fc > psize) {
++		return 0;
++	}
++	for (uint32_t e = 32; e + 16 <= fu;) {
++		if (rd16(p + e) != SMEM_CANARY) {
++			return 0;
++		}
++		uint32_t sz = rd(p + e + 4), pd = rd16(p + e + 8), ph = rd16(p + e + 10);
++		if (sz > psize || e + 16 + ph + sz > fu) {
++			return 0;
++		}
++		if (rd16(p + e + 2) == item) {
++			*size = sz - pd;
++			return poff + e + 16 + ph;
++		}
++		e += 16 + ph + sz;
++	}
++	uint32_t hdr = (16 + pcl - 1) & ~(pcl - 1);
++	for (uint32_t e = psize - hdr; e > fc && e < psize;) {
++		if (rd16(p + e) != SMEM_CANARY) {
++			return 0;
++		}
++		uint32_t sz = rd(p + e + 4);
++		if (sz > e) {
++			return 0;
++		}
++		if (rd16(p + e + 2) == item) {
++			*size = sz - rd16(p + e + 8);
++			return poff + e - sz;
++		}
++		if (sz + hdr > e) {
++			break;
++		}
++		e -= sz + hdr;
++	}
++	return 0;
++}
++
++/* qcom_smem_alloc_private in the apps-SLPI partition. */
++static uint32_t
++smem_alloc(uint32_t item, uint32_t size)
++{
++	uint32_t got;
++	uint32_t off = smem_find(sl.pa_off, sl.pa_size, sl.pa_cl, item, &got);
++	if (off || !sl.pa_off) {
++		return off;
++	}
++	if (!blueline_smem_lock()) {
++		return 0;
++	}
++	int i;
++	for (i = 0; i < 1000; i++) {
++		wr(sl.mutex, APPS_PROC_ID);
++		if (rd(sl.mutex) == APPS_PROC_ID) {
++			break;
++		}
++		delay(10);
++	}
++	if (i == 1000) {
++		blueline_smem_unlock();
++		printf("BLUE SNS: TCSR mutex 3 held by %#x\n", rd(sl.mutex));
++		return 0;
++	}
++	vm_offset_t p = sl.smem + sl.pa_off;
++	uint32_t fu = rd(p + 12), fc = rd(p + 16), asize = (size + 7) & ~7u;
++	if (fu < 32 || fc > sl.pa_size || fu + 16 + asize > fc) {
++		off = 0;
++		printf("BLUE SNS: smem apps-slpi full (free %#x..%#x)\n", fu, fc);
++	} else {
++		vm_offset_t e = p + fu;
++		wr(e, SMEM_CANARY | (item << 16));
++		wr(e + 4, asize);
++		wr(e + 8, asize - size);
++		wr(e + 12, 0);
++		for (uint32_t o = 0; o < asize; o += 4) {
++			wr(e + 16 + o, 0);
++		}
++		__asm__ volatile ("dsb sy" ::: "memory");
++		wr(p + 12, fu + 16 + asize);
++		__asm__ volatile ("dsb sy" ::: "memory");
++		off = sl.pa_off + fu + 16;
++	}
++	wr(sl.mutex, 0);
++	blueline_smem_unlock();
++	return off;
++}
++
++static void
++kick(unsigned bit)
++{
++	wr(sl.apcs + APCS_IPC, 1u << bit);
++}
++
++/*
++ * Our SMP2P item 430: entry 0 "master-kernel" (its bit 0 asks the SLPI to stop; never set here) and entry 1
++ * "sleepstate", bit 12 = the AP is awake (downstream smp2p_sleepstate.c, PROC_AWAKE_ID; set at probe, cleared
++ * only on suspend, which this port does not do). SEE's remote_proc_state sensor waits for it, and CHRE's SEE
++ * helper waits for remote_proc_state ("chre_utils fatal" in sensor_process when it never comes).
++ */
++#define SMP2P_AWAKE		(1u << 12)
++
++static void
++smp2p_entry_name(vm_offset_t e, const char *name)
++{
++	char n[16] = { 0 };
++	strlcpy(n, name, sizeof(n));
++	for (int i = 0; i < 16; i += 4) {
++		wr(e + (uint32_t)i, (uint32_t)(uint8_t)n[i] | (uint32_t)(uint8_t)n[i + 1] << 8 |
++		    (uint32_t)(uint8_t)n[i + 2] << 16 | (uint32_t)(uint8_t)n[i + 3] << 24);
++	}
++}
++
++static bool
++smp2p_create(void)
++{
++	uint32_t off = smem_alloc(SMP2P_OUT, SMP2P_SIZE);
++	if (!off) {
++		printf("BLUE SNS: no SMP2P item %u\n", SMP2P_OUT);
++		return false;
++	}
++	vm_offset_t o = sl.smem + off;
++	if (rd(o) != SMP2P_MAGIC) {
++		wr(o + 8, 0u | (SMEM_HOST_SLPI << 16));		/* local pid 0, remote pid 3 */
++		wr(o + 12, SMP2P_ENTRIES | (2u << 16));
++		wr(o + 16, 0);
++		smp2p_entry_name(o + 20, "master-kernel");
++		wr(o + 36, 0);
++		smp2p_entry_name(o + 40, "sleepstate");
++		wr(o + 56, SMP2P_AWAKE);
++		wr(o, SMP2P_MAGIC);
++		__asm__ volatile ("dsb sy" ::: "memory");
++		wr(o + 4, 1u | (1u << 8));			/* version 1; features: SSR ack */
++	}
++	sl.out_off = off;
++	printf("BLUE SNS: SMP2P %u: master-kernel %#x, sleepstate %#x (%u entries)\n", SMP2P_OUT, rd(o + 36),
++	    rd(o + 56), rd(o + 12) >> 16);
++	kick(IPC_SLPI_SMP2P);
++	return true;
++}
++
++/* The SLPI's "slave-kernel" bits (fatal, ready, handover, stop-ack); false while item 481 or the entry is absent. */
++static bool
++smp2p_in(uint32_t *v)
++{
++	uint32_t sz;
++	uint32_t off = smem_find(sl.pa_off, sl.pa_size, sl.pa_cl, SMP2P_IN, &sz);
++	if (!off || sz < 20 || rd(sl.smem + off) != SMP2P_MAGIC) {
++		return false;
++	}
++	vm_offset_t in = sl.smem + off;
++	uint32_t n = MIN(rd(in + 12) >> 16, SMP2P_ENTRIES);
++	for (uint32_t i = 0; i < n && 20 + 20 * (i + 1) <= sz; i++) {
++		vm_offset_t e = in + 20 + 20 * i;
++		if (rd(e) == 0x76616c73u && rd(e + 4) == 0x656b2d65u && rd(e + 8) == 0x6c656e72u) {	/* "slave-kernel" */
++			*v = rd(e + 16);
++			return true;
++		}
++	}
++	return false;
++}
++
++static char sl_crash[161];	/* the last crash reason, for kern.blue_slpi */
++
++static void
++crash_reason(void)
++{
++	uint32_t sz = 0, off = smem_find(sl.pg_off, sl.pg_size, sl.pg_cl, SMEM_ITEM_CRASH, &sz);
++	char msg[161];
++	uint32_t n = off ? MIN(sz, (uint32_t)sizeof(msg) - 1) : 0;
++	for (uint32_t i = 0; i < n; i++) {
++		char c = (char)(rd(sl.smem + ((off + i) & ~3u)) >> (8 * ((off + i) & 3u)));
++		if (!c) {
++			n = i;
++			break;
++		}
++		msg[i] = (c >= 32 && c < 127) ? c : '.';
++	}
++	msg[n] = 0;
++	strlcpy(sl_crash, off ? msg : "(absent)", sizeof(sl_crash));
++	printf("BLUE SNS: slpi crash reason (smem 424): \"%s\"\n", sl_crash);
++}
++
++/* Copy (or zero, past filesz) [pa, pa + memsz) of the carve-out through write-combined windows. */
++static void
++fill_region(uint64_t pa, const uint8_t *src, uint32_t filesz, uint32_t memsz)
++{
++	for (uint32_t done = 0; done < memsz;) {
++		uint32_t len = MIN(COPY_WINDOW, memsz - done);
++		uint64_t wpa = pa + done, mpa = trunc_page_64(wpa);
++		vm_size_t moff = (vm_size_t)(wpa - mpa), msz = round_page(moff + len);
++		vm_offset_t va = ml_io_map_unmappable((vm_offset_t)mpa, msz, VM_WIMG_WCOMB);
++		uint8_t *w = (uint8_t *)(trunc_page(va) + moff);
++		uint32_t fpart = done < filesz ? MIN(len, filesz - done) : 0;
++		if (fpart) {
++			memcpy(w, src + done, fpart);
++		}
++		for (uint32_t o = fpart; o < len; o++) {
++			*(volatile uint8_t *)(w + o) = 0;
++		}
++		__asm__ volatile ("dsb sy" ::: "memory");
++		ml_io_unmap(trunc_page(va), msz);
++		done += len;
++	}
++}
++
++static int64_t
++pas_call(uint32_t cmd, uint32_t arginfo, const uint64_t *args, unsigned n, const char *what)
++{
++	uint64_t res[3] = { 0 };
++	unsigned resumes = 0;
++	int64_t rc = blueline_scm_call(false, SCM_FNID(SVC_PIL, cmd), arginfo, args, n, res, &resumes);
++	printf("BLUE SNS: PAS %s -> %lld %s, result %#llx\n", what, (long long)rc, blueline_scm_err(rc), res[0]);
++	return rc ? rc : (int64_t)res[0];
++}
++
++/*
++ * Proxy votes (qcom_q6v5_pas.c adsp_pds_enable: performance state INT_MAX on "lcx" and "lmx"): the highest
++ * level in each ARC resource's cmd-db table, as rpmhpd does for INT_MAX; level 0 (off) again after the
++ * handover, when the SLPI holds its own votes.
++ */
++static void
++arc_votes(bool on)
++{
++	static const char *const res[2] = { "lcx.lvl", "lmx.lvl" };
++	for (int i = 0; i < 2; i++) {
++		uint8_t aux[64];
++		uint32_t addr = blueline_cmddb_addr(res[i]);
++		uint32_t len = blueline_cmddb_aux(res[i], aux, sizeof(aux));
++		uint32_t levels = MIN(len, (uint32_t)sizeof(aux)) / 2;
++		/* rpmhpd_update_level_mapping: the table ends at the first zero after level 0 (cmd-db pads it). An hlvl
++		 * past that end is not a level: sl1 voted hlvl 15 (vlvl 0) and cpu0 never woke from its next idle. */
++		for (uint32_t l = 1; l < levels; l++) {
++			if (!(aux[2 * l] | aux[2 * l + 1] << 8)) {
++				levels = l;
++				break;
++			}
++		}
++		if (!addr || !levels) {
++			printf("BLUE SNS: cmd-db has no %s (addr %#x, %u levels): no vote\n", res[i], addr, levels);
++			continue;
++		}
++		uint32_t hlvl = on ? levels - 1 : 0;
++		uint16_t vlvl = (uint16_t)(aux[2 * hlvl] | aux[2 * hlvl + 1] << 8);
++		int err = blueline_rpmh_write(&addr, &hlvl, 1);
++		printf("BLUE SNS: RPMh %s (%#x) level %u (vlvl %u of %u levels) -> %d\n", res[i], addr, hlvl, vlvl, levels, err);
++	}
++}
++
++static bool
++slpi_boot(void)
++{
++	DTEntry node;
++	const void *mdt = NULL, *seg[SLPI_SEGS] = { 0 };
++	unsigned int mdt_len = 0, seg_len[SLPI_SEGS] = { 0 };
++
++	if (SecureDTLookupEntry(NULL, "/blueline-slpi", &node) != kSuccess ||
++	    SecureDTGetProperty(node, "mdt", &mdt, &mdt_len) != kSuccess || mdt_len < 52) {
++		printf("BLUE SNS: no SLPI firmware in the device tree (tools/mkadt.py --slpi-fw)\n");
++		return false;
++	}
++	const uint8_t *m = mdt;
++	uint32_t phoff, phnum, phent;
++	memcpy(&phoff, m + 0x1c, 4);
++	phnum = m[0x2c] | m[0x2d] << 8;
++	phent = m[0x2a] | m[0x2b] << 8;
++	if (memcmp(m, "\177ELF", 4) || m[4] != 1 || phent != 32 || phnum > SLPI_SEGS || phoff + phnum * 32 > mdt_len) {
++		printf("BLUE SNS: slpi.mdt is not the 32-bit ELF expected\n");
++		return false;
++	}
++	for (uint32_t i = 0; i < phnum; i++) {
++		char name[4] = { 'b', (char)('0' + i / 10), (char)('0' + i % 10), 0 };
++		(void)SecureDTGetProperty(node, name, &seg[i], &seg_len[i]);
++	}
++
++	printf("BLUE SNS: mapping SMEM, APCS IPC, TCSR mutex\n");
++	sl.smem = ml_io_map(SMEM_PA, SMEM_SIZE);
++	sl.apcs = ml_io_map(APCS_PA, 0x1000);
++	sl.mutex = ml_io_map(TCSR_MUTEX3_PA, 0x1000);
++	if (!sl.smem || !sl.apcs || !sl.mutex) {
++		return false;
++	}
++	smem_parts();
++	if (!sl.pa_off) {
++		printf("BLUE SNS: no apps-slpi SMEM partition\n");
++		return false;
++	}
++	if (!smp2p_create()) {
++		return false;
++	}
++
++	/* The AOP powers the SSC (QMP is linked by the Wi-Fi driver while it brings up the modem). */
++	int e = EAGAIN;
++	for (int i = 0; i < 1200 && (e = blueline_qmp_send("{class: image, res: load_state, name: slpi, val: on}")) == EAGAIN; i++) {
++		IOSleep(100);
++	}
++	printf("BLUE SNS: AOP load_state slpi on -> %d\n", e);
++	if (e) {
++		return false;
++	}
++	arc_votes(true);
++
++	vm_offset_t meta = 0;
++	if (kmem_alloc_contig(kernel_map, &meta, round_page(mdt_len), PAGE_MASK, 0, 0, KMA_DATA | KMA_ZERO,
++	    VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
++		return false;
++	}
++	memcpy((void *)meta, mdt, mdt_len);
++	uint64_t meta_pa = ptoa_64(pmap_find_phys(kernel_pmap, (addr64_t)meta));
++	flush_dcache64((addr64_t)meta_pa, mdt_len, TRUE);
++	uint64_t a[3] = { SLPI_PAS_ID, meta_pa, 0 };
++	int64_t r = pas_call(PAS_INIT_IMAGE, SCM_ARGS(2, SCM_VAL, SCM_RW, 0, 0, 0), a, 2, "init_image");
++	if (r == 0) {
++		a[1] = SLPI_MEM_PA;
++		a[2] = SLPI_MEM_SIZE;
++		r = pas_call(PAS_MEM_SETUP, SCM_ARGS(3, 0, 0, 0, 0, 0), a, 3, "mem_setup");
++	}
++	if (r) {
++		kmem_free(kernel_map, meta, round_page(mdt_len));
++		return false;
++	}
++
++	/* The loadable segments (not the hash), each at its place in the carve-out (the image is relocatable). */
++	uint64_t base = ~0ull;
++	for (uint32_t i = 0; i < phnum; i++) {
++		const uint8_t *ph = m + phoff + 32 * i;
++		uint32_t type, paddr, memsz, flags;
++		memcpy(&type, ph, 4), memcpy(&paddr, ph + 12, 4), memcpy(&memsz, ph + 20, 4), memcpy(&flags, ph + 24, 4);
++		if (type == 1 && memsz && ((flags >> 24) & 7u) != 2u && paddr < base) {
++			base = paddr;
++		}
++	}
++	uint32_t loaded = 0;
++	for (uint32_t i = 0; i < phnum; i++) {
++		const uint8_t *ph = m + phoff + 32 * i;
++		uint32_t type, paddr, filesz, memsz, flags;
++		memcpy(&type, ph, 4), memcpy(&paddr, ph + 12, 4), memcpy(&filesz, ph + 16, 4), memcpy(&memsz, ph + 20, 4);
++		memcpy(&flags, ph + 24, 4);
++		if (type != 1 || !memsz || ((flags >> 24) & 7u) == 2u) {
++			continue;
++		}
++		uint64_t off = paddr - base;
++		if (filesz > memsz || off + memsz > SLPI_MEM_SIZE || (filesz && (!seg[i] || seg_len[i] < filesz))) {
++			printf("BLUE SNS: segment %u (%#x+%#x, file %#x, have %u) does not fit\n", i, paddr, memsz, filesz,
++			    seg_len[i]);
++			kmem_free(kernel_map, meta, round_page(mdt_len));
++			return false;
++		}
++		fill_region(SLPI_MEM_PA + off, seg[i], filesz, memsz);
++		loaded += memsz;
++	}
++	printf("BLUE SNS: %u bytes of SLPI image at %#llx (linked at %#llx)\n", loaded, SLPI_MEM_PA, base);
++
++	r = pas_call(PAS_AUTH_RESET, SCM_ARGS(1, 0, 0, 0, 0, 0), a, 1, "auth_and_reset");
++	kmem_free(kernel_map, meta, round_page(mdt_len));
++	if (r) {
++		arc_votes(false);
++		return false;
++	}
++
++	uint64_t t0 = mach_absolute_time(), end = t0 + ms_abs(5000);
++	uint32_t v = 0;
++	bool seen = false;
++	while (mach_absolute_time() < end) {
++		if (smp2p_in(&v)) {
++			seen = true;
++			if (v & (SMP2P_FATAL | SMP2P_READY)) {
++				break;
++			}
++		}
++		IOSleep(10);
++	}
++	printf("BLUE SNS: slpi after %u ms: %s, bits %#x%s%s%s\n", ms_since(t0), seen ? "SMP2P up" : "no SMP2P", v,
++	    (v & SMP2P_READY) ? " READY" : "", (v & SMP2P_HANDOVER) ? " handover" : "", (v & SMP2P_FATAL) ? " FATAL" : "");
++	if (!(v & SMP2P_READY)) {
++		crash_reason();
++		arc_votes(false);
++		return false;
++	}
++	/* qcom_q6v5_pas: the proxy votes go at the handover (or 5 s on, if it never comes). */
++	end = mach_absolute_time() + ms_abs(5000);
++	while (!(v & SMP2P_HANDOVER) && mach_absolute_time() < end) {
++		IOSleep(10);
++		(void)smp2p_in(&v);
++	}
++	printf("BLUE SNS: %s after %u ms: proxy votes off\n", (v & SMP2P_HANDOVER) ? "handover" : "no handover",
++	    ms_since(t0));
++	arc_votes(false);
++	return true;
++}
++
++/* ---- 2. GLINK on the dsps edge, several channels ---- */
++
++#define GL_DESC_ITEM		478u
++#define GL_TX_ITEM		479u
++#define GL_RX_ITEM		480u
++#define GL_TX_SIZE		16384u
++#define GL_FEAT_REUSE		1u
++#define GL_MAX_PKT		16384u
++#define GL_IDLE_MS		200
++
++enum { G_VERSION = 0, G_VERSION_ACK, G_OPEN, G_CLOSE, G_OPEN_ACK, G_INTENT, G_RX_DONE, G_INTENT_REQ,
++       G_INTENT_REQ_ACK, G_TX_DATA, G_CLOSE_ACK = 11, G_TX_DATA_CONT, G_READ_NOTIF, G_RX_DONE_REUSE, G_SIGNALS };
++
++enum { CH_QRTR = 0, CH_FASTRPC, CH_N };
++
++struct gl_chan {
++	const char *name;
++	uint32_t lcid, rcid, our_intents, our_intent_size;
++	bool remote_open, open_tx, open_acked, closed;
++	struct { uint32_t size, iid; bool busy; } ri[64];
++	int nri;
++	bool req_acked;
++	uint32_t rxoff;
++	uint8_t *rxbuf;		/* GL_MAX_PKT */
++	uint32_t rx_pkts, tx_pkts, tx_fails;
++};
++
++static struct gl_chan gch[CH_N] = {
++	[CH_QRTR] = { .name = "IPCRTR", .lcid = 1, .our_intents = 8, .our_intent_size = 4096 },
++	[CH_FASTRPC] = { .name = "fastrpcglink-apps-dsp", .lcid = 2, .our_intents = 32, .our_intent_size = 256 },
++};
++
++static LCK_MTX_DECLARE(gl_lock, &sns_grp);
++static struct {
++	vm_offset_t desc, tx, rx;
++	uint32_t tx_len, rx_len, next_iid, unknown, other_open, tx_waits, tx_drops, read_notifs;
++	bool version_done, up;
++	thread_t thread;
++} gl;
++static uint8_t gl_txbuf[16 + GL_MAX_PKT + 16];
++static volatile uint32_t gl_irqs;
++static bool gl_irq_on;
++static int gl_wchan;
++
++/* Whole packets received, handed to their channel's handler by the receive thread outside gl_lock. */
++struct gl_pkt {
++	struct gl_pkt *next;
++	int ch;
++	uint32_t len;
++	uint8_t data[];
++};
++static struct gl_pkt *gl_q_first, *gl_q_last;
++
++#define GL_TX_TAIL	(gl.desc + 0)
++#define GL_TX_HEAD	(gl.desc + 4)
++#define GL_RX_TAIL	(gl.desc + 8)
++#define GL_RX_HEAD	(gl.desc + 12)
++
++static bool
++gl_init(void)
++{
++	uint32_t sz = 0, off;
++
++	if (!(off = smem_alloc(GL_DESC_ITEM, 32))) {
++		return false;
++	}
++	gl.desc = sl.smem + off;
++	if (!(off = smem_alloc(GL_TX_ITEM, GL_TX_SIZE)) || !smem_find(sl.pa_off, sl.pa_size, sl.pa_cl, GL_TX_ITEM, &sz)) {
++		return false;
++	}
++	gl.tx = sl.smem + off;
++	gl.tx_len = sz & ~7u;
++	uint64_t end = mach_absolute_time() + ms_abs(2000);
++	while (!(off = smem_find(sl.pa_off, sl.pa_size, sl.pa_cl, GL_RX_ITEM, &sz)) && mach_absolute_time() < end) {
++		IOSleep(10);
++	}
++	if (!off) {
++		printf("BLUE SNS: glink: the SLPI has no FIFO (smem item 480)\n");
++		return false;
++	}
++	gl.rx = sl.smem + off;
++	gl.rx_len = sz & ~7u;
++	wr(GL_RX_TAIL, 0);
++	wr(GL_TX_HEAD, 0);
++	gl.next_iid = 1000;
++	for (int c = 0; c < CH_N; c++) {
++		gch[c].rxbuf = kalloc_data(GL_MAX_PKT, Z_WAITOK | Z_ZERO);
++		if (!gch[c].rxbuf) {
++			return false;
++		}
++	}
++	printf("BLUE SNS: glink: fifos tx %u rx %u bytes\n", gl.tx_len, gl.rx_len);
++	return true;
++}
++
++/* Caller holds gl_lock. Non-zero if our FIFO is full. */
++static int
++gl_send(uint16_t cmd, uint16_t p1, uint32_t p2, const void *data, uint32_t len)
++{
++	uint32_t n = 8 + len, padded = (n + 7) & ~7u;
++
++	if (padded > sizeof(gl_txbuf)) {
++		return -1;
++	}
++	bzero(gl_txbuf, padded);
++	memcpy(gl_txbuf, &cmd, 2);
++	memcpy(gl_txbuf + 2, &p1, 2);
++	memcpy(gl_txbuf + 4, &p2, 4);
++	if (len) {
++		memcpy(gl_txbuf + 8, data, len);
++	}
++	/*
++	 * qcom_glink_tx waits for room; sl3-sl5 dropped what did not fit, and every lost RX_DONE_REUSE took one of
++	 * the SLPI's intents for good (it stopped sending, CHRE died 9 s later). Wait up to 1 s (the SLPI reads on
++	 * its own; the doorbell tells it there is something).
++	 */
++	uint32_t head = 0, tail = 0, avail = 0;
++	uint64_t end = 0;
++	for (;;) {
++		head = rd(GL_TX_HEAD), tail = rd(GL_TX_TAIL);
++		if (head >= gl.tx_len || tail >= gl.tx_len) {
++			return -1;
++		}
++		avail = tail <= head ? gl.tx_len - head + tail : tail - head;
++		if (avail >= padded + 16) {
++			break;
++		}
++		if (!end) {
++			end = mach_absolute_time() + ms_abs(1000);
++			gl.tx_waits++;
++			kick(IPC_SLPI_GLINK);
++		} else if (mach_absolute_time() > end) {
++			gl.tx_drops++;
++			printf("BLUE SNS: glink: TX FIFO full for 1 s: command %u (%u bytes) dropped\n", cmd, padded);
++			return -1;
++		}
++		delay(50);
++	}
++	for (uint32_t i = 0; i < padded; i += 4) {
++		uint32_t w;
++		memcpy(&w, gl_txbuf + i, 4);
++		wr(gl.tx + head, w);
++		head += 4;
++		if (head >= gl.tx_len) {
++			head -= gl.tx_len;
++		}
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++	wr(GL_TX_HEAD, head);
++	kick(IPC_SLPI_GLINK);
++	return 0;
++}
++
++static uint32_t
++gl_rx_avail(void)
++{
++	uint32_t head = rd(GL_RX_HEAD), tail = rd(GL_RX_TAIL);
++	if (head >= gl.rx_len || tail >= gl.rx_len) {
++		return 0;
++	}
++	return head < tail ? gl.rx_len - tail + head : head - tail;
++}
++
++static void
++gl_rx_peek(void *buf, uint32_t off, uint32_t len)
++{
++	uint32_t t = rd(GL_RX_TAIL) + off;
++	uint8_t *b = buf;
++
++	while (t >= gl.rx_len) {
++		t -= gl.rx_len;
++	}
++	for (uint32_t i = 0; i < len; i++) {
++		b[i] = (uint8_t)(rd(gl.rx + (t & ~3u)) >> (8 * (t & 3u)));
++		if (++t >= gl.rx_len) {
++			t = 0;
++		}
++	}
++}
++
++static void
++gl_rx_advance(uint32_t len)
++{
++	uint32_t t = rd(GL_RX_TAIL) + len;
++	while (t >= gl.rx_len) {
++		t -= gl.rx_len;
++	}
++	wr(GL_RX_TAIL, t);
++}
++
++static int
++gl_by_rcid(uint32_t rcid)
++{
++	for (int c = 0; c < CH_N; c++) {
++		if (gch[c].remote_open && gch[c].rcid == rcid) {
++			return c;
++		}
++	}
++	return -1;
++}
++
++static int
++gl_by_lcid(uint32_t lcid)
++{
++	for (int c = 0; c < CH_N; c++) {
++		if (gch[c].lcid == lcid) {
++			return c;
++		}
++	}
++	return -1;
++}
++
++static void
++gl_offer_intents(struct gl_chan *ch)
++{
++	uint32_t p[2 * 64];
++	uint32_t n = MIN(ch->our_intents, 64u);
++	for (uint32_t i = 0; i < n; i++) {
++		p[2 * i] = ch->our_intent_size;
++		p[2 * i + 1] = gl.next_iid++;
++	}
++	(void)gl_send(G_INTENT, (uint16_t)ch->lcid, n, p, 8 * n);
++}
++
++static void fastrpc_channel_gone(void);
++
++/* One command from the SLPI's FIFO (gl_lock held). Whole packets are queued for the receive thread. */
++static bool
++gl_rx_one(void)
++{
++	uint32_t avail = gl_rx_avail(), adv = 8, p2;
++	uint16_t cmd, p1;
++	uint8_t h[16];
++	int c;
++
++	if (avail < 8) {
++		return false;
++	}
++	gl_rx_peek(h, 0, 8);
++	memcpy(&cmd, h, 2);
++	memcpy(&p1, h + 2, 2);
++	memcpy(&p2, h + 4, 4);
++	switch (cmd) {
++	case G_VERSION:
++		printf("BLUE SNS: glink: < VERSION %u features %#x\n", p1, p2);
++		(void)gl_send(G_VERSION_ACK, 1, p2 & GL_FEAT_REUSE, NULL, 0);
++		if (!gl.version_done) {
++			(void)gl_send(G_VERSION, 1, GL_FEAT_REUSE, NULL, 0);
++		}
++		break;
++	case G_VERSION_ACK:
++		printf("BLUE SNS: glink: < VERSION_ACK %u features %#x\n", p1, p2);
++		gl.version_done = true;
++		break;
++	case G_OPEN: {
++		uint32_t nl = (p2 + 7) & ~7u;
++		char name[33] = { 0 };
++		if (avail < 8 + nl) {
++			return false;
++		}
++		gl_rx_peek(name, 8, MIN(p2, 32u));
++		adv += nl;
++		(void)gl_send(G_OPEN_ACK, p1, 0, NULL, 0);
++		for (c = 0; c < CH_N; c++) {
++			if (strcmp(name, gch[c].name) == 0) {
++				break;
++			}
++		}
++		printf("BLUE SNS: glink: < OPEN rcid %u \"%s\"%s\n", p1, name, c < CH_N ? "" : " (not ours: acked, left alone)");
++		if (c == CH_N) {
++			gl.other_open++;
++			break;
++		}
++		gch[c].rcid = p1;
++		gch[c].remote_open = true;
++		gch[c].closed = false;
++		gch[c].nri = 0;
++		gch[c].rxoff = 0;
++		if (!gch[c].open_tx) {
++			uint32_t len = (uint32_t)strlen(gch[c].name) + 1;
++			(void)gl_send(G_OPEN, (uint16_t)gch[c].lcid, len, gch[c].name, len);
++			gch[c].open_tx = true;
++		}
++		break;
++	}
++	case G_OPEN_ACK:
++		c = gl_by_lcid(p1);
++		printf("BLUE SNS: glink: < OPEN_ACK lcid %u (%s)\n", p1, c >= 0 ? gch[c].name : "?");
++		if (c >= 0 && !gch[c].open_acked) {
++			gch[c].open_acked = true;
++			gl_offer_intents(&gch[c]);
++		}
++		break;
++	case G_CLOSE:
++		c = gl_by_rcid(p1);
++		printf("BLUE SNS: glink: < CLOSE rcid %u (%s)\n", p1, c >= 0 ? gch[c].name : "?");
++		(void)gl_send(G_CLOSE_ACK, p1, 0, NULL, 0);
++		if (c >= 0) {
++			gch[c].remote_open = false;
++			gch[c].closed = true;
++			gch[c].nri = 0;
++			if (gch[c].open_tx) {
++				(void)gl_send(G_CLOSE, (uint16_t)gch[c].lcid, 0, NULL, 0);
++				gch[c].open_tx = gch[c].open_acked = false;
++			}
++			if (c == CH_FASTRPC) {
++				fastrpc_channel_gone();
++			}
++		}
++		break;
++	case G_CLOSE_ACK:
++		break;
++	case G_INTENT: {
++		uint32_t len = 8 + p2 * 8;
++		if (p2 > 64) {
++			adv = avail;
++			break;
++		}
++		if (avail < len) {
++			return false;
++		}
++		c = gl_by_rcid(p1);
++		for (uint32_t i = 0; i < p2; i++) {
++			uint32_t pr[2];
++			gl_rx_peek(pr, 8 + i * 8, 8);
++			if (c >= 0 && gch[c].nri < (int)(sizeof(gch[c].ri) / sizeof(gch[c].ri[0]))) {
++				gch[c].ri[gch[c].nri].size = pr[0];
++				gch[c].ri[gch[c].nri].iid = pr[1];
++				gch[c].ri[gch[c].nri].busy = false;
++				gch[c].nri++;
++			}
++		}
++		adv = (len + 7) & ~7u;
++		break;
++	}
++	case G_RX_DONE:
++	case G_RX_DONE_REUSE:
++		c = gl_by_rcid(p1);
++		if (c >= 0) {
++			for (int i = 0; i < gch[c].nri; i++) {
++				if (gch[c].ri[i].iid == p2) {
++					if (cmd == G_RX_DONE) {
++						gch[c].ri[i] = gch[c].ri[--gch[c].nri];
++					} else {
++						gch[c].ri[i].busy = false;
++					}
++					break;
++				}
++			}
++		}
++		break;
++	case G_INTENT_REQ:
++		c = gl_by_rcid(p1);
++		if (c >= 0) {
++			uint32_t p[2] = { MAX(p2, gch[c].our_intent_size), gl.next_iid++ };
++			(void)gl_send(G_INTENT, (uint16_t)gch[c].lcid, 1, p, sizeof(p));
++			(void)gl_send(G_INTENT_REQ_ACK, (uint16_t)gch[c].lcid, 1, NULL, 0);
++		} else {
++			(void)gl_send(G_INTENT_REQ_ACK, 0, 0, NULL, 0);
++		}
++		break;
++	case G_INTENT_REQ_ACK:
++		c = gl_by_rcid(p1);
++		if (c >= 0) {
++			gch[c].req_acked = true;
++		}
++		break;
++	case G_TX_DATA:
++	case G_TX_DATA_CONT: {
++		uint32_t chunk, left;
++		if (avail < 16) {
++			return false;
++		}
++		gl_rx_peek(h, 0, 16);
++		memcpy(&chunk, h + 8, 4);
++		memcpy(&left, h + 12, 4);
++		if (chunk > gl.rx_len) {
++			adv = avail;
++			break;
++		}
++		if (avail < 16 + chunk) {
++			return false;
++		}
++		adv = (16 + chunk + 7) & ~7u;
++		c = gl_by_rcid(p1);
++		if (c < 0) {
++			break;
++		}
++		struct gl_chan *ch = &gch[c];
++		if (ch->rxoff + chunk <= GL_MAX_PKT) {
++			gl_rx_peek(ch->rxbuf + ch->rxoff, 16, chunk);
++		}
++		ch->rxoff += chunk;
++		if (!left) {
++			uint32_t plen = MIN(ch->rxoff, GL_MAX_PKT);
++			struct gl_pkt *pk = kalloc_data(sizeof(*pk) + plen, Z_NOWAIT);
++			if (pk) {
++				pk->next = NULL;
++				pk->ch = c;
++				pk->len = plen;
++				memcpy(pk->data, ch->rxbuf, plen);
++				if (gl_q_last) {
++					gl_q_last->next = pk;
++				} else {
++					gl_q_first = pk;
++				}
++				gl_q_last = pk;
++			}
++			ch->rx_pkts++;
++			ch->rxoff = 0;
++			(void)gl_send(G_RX_DONE_REUSE, (uint16_t)ch->lcid, p2, NULL, 0);
++		}
++		break;
++	}
++	case G_READ_NOTIF:
++		/* qcom_glink_rx_data: advance past it first, then the doorbell (it re-reads our tail on the kick) */
++		gl.read_notifs++;
++		gl_rx_advance(adv);
++		kick(IPC_SLPI_GLINK);
++		return true;
++	case G_SIGNALS:
++		printf("BLUE SNS: glink: < SIGNALS lcid %u %#x\n", p1, p2);
++		break;
++	default:
++		if (gl.unknown++ < 4) {
++			printf("BLUE SNS: glink: < unknown command %u (%u %#x): dropping the FIFO\n", cmd, p1, p2);
++		}
++		adv = avail;
++		break;
++	}
++	gl_rx_advance(adv);
++	return true;
++}
++
++/* One packet into one of the SLPI's intents on channel c. From any thread, the receive thread included. */
++static int
++gl_tx(int c, const void *pkt, uint32_t len)
++{
++	struct gl_chan *ch = &gch[c];
++	uint64_t end = mach_absolute_time() + ms_abs(1000);
++	bool asked = false;
++	bool on_rx = current_thread() == gl.thread;
++
++	if (len > GL_MAX_PKT) {
++		return EMSGSIZE;
++	}
++	lck_mtx_lock(&gl_lock);
++	for (;;) {
++		if (!ch->remote_open || !ch->open_acked) {
++			lck_mtx_unlock(&gl_lock);
++			return ENOTCONN;
++		}
++		int best = -1;
++		for (int i = 0; i < ch->nri; i++) {
++			if (!ch->ri[i].busy && ch->ri[i].size >= len && (best < 0 || ch->ri[i].size < ch->ri[best].size)) {
++				best = i;
++			}
++		}
++		if (best >= 0) {
++			static uint8_t b[8 + GL_MAX_PKT];	/* under gl_lock */
++			uint32_t hdr[2] = { len, 0 };
++			memcpy(b, hdr, 8);
++			memcpy(b + 8, pkt, len);
++			if (gl_send(G_TX_DATA, (uint16_t)ch->lcid, ch->ri[best].iid, b, 8 + len) == 0) {
++				ch->ri[best].busy = true;
++				ch->tx_pkts++;
++				lck_mtx_unlock(&gl_lock);
++				return 0;
++			}
++		} else if (!asked || ch->req_acked) {
++			ch->req_acked = false;
++			(void)gl_send(G_INTENT_REQ, (uint16_t)ch->lcid, len, NULL, 0);
++			asked = true;
++		}
++		/* On the receive thread nobody else reads the FIFO: take in the SLPI's intents here. */
++		if (on_rx) {
++			while (gl_rx_one()) {
++			}
++		}
++		lck_mtx_unlock(&gl_lock);
++		if (mach_absolute_time() > end) {
++			ch->tx_fails++;
++			printf("BLUE SNS: glink: %s: cannot send %u bytes (%d intents)\n", ch->name, len, ch->nri);
++			return EAGAIN;
++		}
++		IOSleep(1);
++		lck_mtx_lock(&gl_lock);
++	}
++}
++
++static void qrtr_rx(const uint8_t *d, uint32_t n);
++static void fastrpc_rx(const uint8_t *d, uint32_t n);
++
++static void
++gl_irq(void *arg __unused)
++{
++	gl_irqs++;
++	thread_wakeup(&gl_wchan);
++}
++
++static void
++gl_thread(void *arg __unused, wait_result_t w __unused)
++{
++	for (;;) {
++		uint32_t seen = gl_irqs;
++		bool any = false;
++		for (int n = 0; n < 64; n++) {
++			lck_mtx_lock(&gl_lock);
++			bool got = gl_rx_one();
++			lck_mtx_unlock(&gl_lock);
++			if (!got) {
++				break;
++			}
++			any = true;
++		}
++		for (;;) {
++			lck_mtx_lock(&gl_lock);
++			struct gl_pkt *pk = gl_q_first;
++			if (pk) {
++				gl_q_first = pk->next;
++				if (!gl_q_first) {
++					gl_q_last = NULL;
++				}
++			}
++			lck_mtx_unlock(&gl_lock);
++			if (!pk) {
++				break;
++			}
++			if (pk->ch == CH_QRTR) {
++				qrtr_rx(pk->data, pk->len);
++			} else {
++				fastrpc_rx(pk->data, pk->len);
++			}
++			kfree_data(pk, sizeof(*pk) + pk->len);
++			any = true;
++		}
++		if (!any) {
++			if (!gl_irq_on) {
++				IOSleep(1);
++				continue;
++			}
++			assert_wait_timeout(&gl_wchan, THREAD_UNINT, GL_IDLE_MS, NSEC_PER_MSEC);
++			if (gl_irqs != seen) {
++				clear_wait(current_thread(), THREAD_AWAKENED);
++			} else {
++				thread_block(THREAD_CONTINUE_NULL);
++			}
++		}
++	}
++}
++
++static bool
++gl_up(void)
++{
++	if (!gl_init()) {
++		return false;
++	}
++	printf("BLUE SNS: glink: FIFOs tx %u rx %u bytes; sending VERSION\n", gl.tx_len, gl.rx_len);
++	lck_mtx_lock(&gl_lock);
++	(void)gl_send(G_VERSION, 1, GL_FEAT_REUSE, NULL, 0);
++	lck_mtx_unlock(&gl_lock);
++	int irq = 1;
++	(void)PE_parse_boot_argn("bluesns_irq", &irq, sizeof(irq));
++	if (irq && !gl_irq_on) {
++		gl_irq_on = sweet_spi_attach(GL_INTID, true, gl_irq, NULL);
++	}
++	if (kernel_thread_start(gl_thread, NULL, &gl.thread) != KERN_SUCCESS) {
++		return false;
++	}
++	gl.up = true;
++	uint64_t t0 = mach_absolute_time(), end = t0 + ms_abs(5000);
++	while (mach_absolute_time() < end && !(gch[CH_QRTR].open_acked && gch[CH_QRTR].remote_open)) {
++		IOSleep(5);
++	}
++	printf("BLUE SNS: glink: after %u ms: version %d, IPCRTR %s, fastrpc %s, %u other channels; rx %s\n", ms_since(t0),
++	    gl.version_done, gch[CH_QRTR].open_acked && gch[CH_QRTR].remote_open ? "open" : "NOT open",
++	    gch[CH_FASTRPC].open_acked && gch[CH_FASTRPC].remote_open ? "open" : "not open (yet)", gl.other_open,
++	    gl_irq_on ? "on SPI 170" : "polled every 1 ms");
++	return gch[CH_QRTR].remote_open;
++}
++
++/* ---- 3. QRTR (Linux net/qrtr: ns.c, af_qrtr.c) and pd-mapper ---- */
++
++#define QRTR_NODE_APPS		1u
++#define QRTR_PORT_CTRL		0xfffffffeu
++#define PDM_SERVICE		0x40u
++#define PDM_WORD		(1u | 1u << 8)	/* version 1, instance 1 */
++#define PDM_PORT		0x11u
++enum { Q_DATA = 1, Q_HELLO, Q_BYE, Q_NEW_SERVER, Q_DEL_SERVER, Q_DEL_CLIENT, Q_RESUME_TX, Q_EXIT, Q_PING,
++       Q_NEW_LOOKUP, Q_DEL_LOOKUP };
++
++struct qrtr_hdr {
++	uint32_t version, type, src_node, src_port, confirm_rx, size, dst_node, dst_port;
++};
++
++static struct {
++	bool there;
++	uint32_t service, word, node, port;	/* word: version | instance << 8 */
++} qsrv[64];
++static uint32_t qrtr_peer, qrtr_datagrams, qrtr_nowhere;
++static LCK_MTX_DECLARE(qsrv_lock, &sns_grp);
++
++static int
++qrtr_send(uint32_t type, uint32_t src_port, uint32_t dst_node, uint32_t dst_port, const void *payload, uint32_t len)
++{
++	struct qrtr_hdr hd = {
++		.version = 1, .type = type, .src_node = QRTR_NODE_APPS, .src_port = src_port,
++		.confirm_rx = 0, .size = len, .dst_node = dst_node, .dst_port = dst_port,
++	};
++	uint32_t padded = (len + 3) & ~3u, total = (uint32_t)sizeof(hd) + padded;
++	uint8_t *b = kalloc_data(total, Z_WAITOK | Z_ZERO);
++	if (!b) {
++		return ENOMEM;
++	}
++	memcpy(b, &hd, sizeof(hd));
++	if (len) {
++		memcpy(b + sizeof(hd), payload, len);
++	}
++	int err = gl_tx(CH_QRTR, b, total);
++	kfree_data(b, total);
++	return err;
++}
++
++static void
++qrtr_ctrl(uint32_t cmd, uint32_t dst_node, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
++{
++	uint32_t pkt[5] = { cmd, a, b, c, d };
++	(void)qrtr_send(cmd, QRTR_PORT_CTRL, dst_node, QRTR_PORT_CTRL, pkt, sizeof(pkt));
++}
++
++static void
++pdm_announce(uint32_t node)
++{
++	qrtr_ctrl(Q_NEW_SERVER, node, PDM_SERVICE, PDM_WORD, QRTR_NODE_APPS, PDM_PORT);
++}
++
++/* QMI (soc/qcom/qmi_encdec.c): a 7-byte header (type, txn, id, length), then TLVs. */
++struct qmi_msg {
++	uint8_t type;
++	uint16_t txn, id, len;
++	const uint8_t *tlv;
++};
++struct qmi_buf {
++	uint8_t b[1024];
++	uint32_t n;
++};
++
++static void
++qmi_start(struct qmi_buf *q, uint8_t type, uint16_t txn, uint16_t id)
++{
++	q->b[0] = type;
++	memcpy(q->b + 1, &txn, 2);
++	memcpy(q->b + 3, &id, 2);
++	q->n = 7;
++}
++
++static void
++qmi_tlv(struct qmi_buf *q, uint8_t t, const void *v, uint16_t len)
++{
++	if (q->n + 3u + len > sizeof(q->b)) {
++		return;
++	}
++	q->b[q->n] = t;
++	memcpy(q->b + q->n + 1, &len, 2);
++	memcpy(q->b + q->n + 3, v, len);
++	q->n += 3u + len;
++}
++
++static void
++qmi_result(struct qmi_buf *q, uint16_t result, uint16_t error)
++{
++	uint16_t r[2] = { result, error };
++	qmi_tlv(q, 2, r, 4);
++}
++
++static bool
++qmi_parse(const uint8_t *d, uint32_t n, struct qmi_msg *m)
++{
++	if (n < 7) {
++		return false;
++	}
++	m->type = d[0];
++	memcpy(&m->txn, d + 1, 2);
++	memcpy(&m->id, d + 3, 2);
++	memcpy(&m->len, d + 5, 2);
++	if (7u + m->len > n) {
++		return false;
++	}
++	m->tlv = d + 7;
++	return true;
++}
++
++static const uint8_t *
++qmi_get(const struct qmi_msg *m, uint8_t t, uint16_t *len)
++{
++	for (uint32_t o = 0; o + 3 <= m->len;) {
++		uint16_t l;
++		memcpy(&l, m->tlv + o + 1, 2);
++		if (o + 3u + l > m->len) {
++			return NULL;
++		}
++		if (m->tlv[o] == t) {
++			*len = l;
++			return m->tlv + o + 3;
++		}
++		o += 3u + l;
++	}
++	return NULL;
++}
++
++/* Mainline qcom_pd_mapper.c, sdm845: every domain also offers tms/servreg. */
++static const struct { const char *service, *domain; uint32_t instance; } pdm_db[] = {
++	{ "tms/servreg", "msm/adsp/audio_pd", 74 },
++	{ "avs/audio", "msm/adsp/audio_pd", 74 },
++	{ "tms/servreg", "msm/adsp/root_pd", 74 },
++	{ "tms/servreg", "msm/cdsp/root_pd", 76 },
++	{ "tms/servreg", "msm/modem/root_pd", 180 },
++	{ "gps/gps_service", "msm/modem/root_pd", 180 },
++	{ "tms/servreg", "msm/modem/wlan_pd", 180 },
++	{ "kernel/elf_loader", "msm/modem/wlan_pd", 180 },
++	{ "wlan/fw", "msm/modem/wlan_pd", 180 },
++	{ "tms/servreg", "msm/slpi/root_pd", 90 },
++	{ "tms/servreg", "msm/slpi/sensor_pd", 90 },
++};
++static uint32_t pdm_requests;
++
++static void
++pdm_handle(const struct qrtr_hdr *h, const uint8_t *d, uint32_t n)
++{
++	struct qmi_msg m;
++	struct qmi_buf q;
++	uint16_t l = 0, l2 = 0;
++
++	if (!qmi_parse(d, n, &m) || m.type != 0) {
++		return;
++	}
++	pdm_requests++;
++	const uint8_t *p = qmi_get(&m, 1, &l);
++	qmi_start(&q, 2, m.txn, m.id);
++	if (m.id == 0x24) {	/* a protection domain failed: its service and why */
++		const uint8_t *why = qmi_get(&m, 2, &l2);
++		printf("BLUE SNS: pd-mapper: PD FAILURE \"%.*s\": %.*s\n", p ? l : 0, p ? (const char *)p : "", why ? l2 : 0,
++		    why ? (const char *)why : "");
++		qmi_result(&q, 0, 0);
++	} else if (m.id != 0x21) {
++		printf("BLUE SNS: pd-mapper: request %#x not handled\n", m.id);
++		qmi_result(&q, 1, 0x47);
++	} else {
++		/* GET_DOMAIN_LIST: u8 count, then { u8 length + name, u32 instance, u8 valid, u32 data } */
++		char name[80] = { 0 };
++		uint8_t list[512];
++		uint32_t o = 1, offset = 0;
++		uint16_t total = 0, rev = 1, lo = 0;
++		const uint8_t *off = qmi_get(&m, 0x10, &lo);
++		if (off && lo == 4) {
++			memcpy(&offset, off, 4);
++		}
++		if (p) {
++			memcpy(name, p, MIN(l, (uint16_t)79));
++		}
++		list[0] = 0;
++		for (unsigned i = 0; i < sizeof(pdm_db) / sizeof(pdm_db[0]); i++) {
++			if (strcmp(pdm_db[i].service, name) != 0 || total++ < offset) {
++				continue;
++			}
++			uint8_t nl = (uint8_t)strlen(pdm_db[i].domain);
++			list[o++] = nl;
++			memcpy(list + o, pdm_db[i].domain, nl);
++			o += nl;
++			memcpy(list + o, &pdm_db[i].instance, 4);
++			o += 4;
++			list[o++] = 0;
++			bzero(list + o, 4);
++			o += 4;
++			list[0]++;
++		}
++		printf("BLUE SNS: pd-mapper: node %u port %#x asks for \"%s\" (offset %u): %u domain(s)\n", h->src_node,
++		    h->src_port, name, offset, total);
++		qmi_result(&q, 0, 0);
++		qmi_tlv(&q, 0x10, &total, 2);
++		qmi_tlv(&q, 0x11, &rev, 2);
++		qmi_tlv(&q, 0x12, list, (uint16_t)o);
++	}
++	(void)qrtr_send(Q_DATA, PDM_PORT, h->src_node, h->src_port, q.b, q.n);
++}
++
++static bool qport_deliver(const struct qrtr_hdr *h, const uint8_t *data, uint32_t length);
++
++static void
++qrtr_rx(const uint8_t *d, uint32_t n)
++{
++	struct qrtr_hdr h;
++	uint32_t w[5] = { 0 };
++
++	if (n < sizeof(h)) {
++		return;
++	}
++	memcpy(&h, d, sizeof(h));
++	if (h.version != 1) {
++		printf("BLUE SNS: qrtr: version %u packet\n", h.version);
++		return;
++	}
++	d += sizeof(h);
++	n = MIN(n - (uint32_t)sizeof(h), h.size);
++	if (h.type == Q_DATA) {
++		qrtr_datagrams++;
++		if (sns_qlog_left > 0) {
++			sns_qlog_left--;
++			printf("BLUE SNS: qrtr: < %u bytes %u:%#x -> port %#x\n", n, h.src_node, h.src_port, h.dst_port);
++		}
++		if (h.confirm_rx) {
++			qrtr_ctrl(Q_RESUME_TX, h.src_node, h.dst_node, h.dst_port, 0, 0);
++		}
++		if (h.dst_port == PDM_PORT) {
++			pdm_handle(&h, d, n);
++		} else if (!qport_deliver(&h, d, n) && qrtr_nowhere++ < 8) {
++			printf("BLUE SNS: qrtr: %u bytes from %u:%#x to our port %#x: nobody listens there\n", n, h.src_node,
++			    h.src_port, h.dst_port);
++		}
++		return;
++	}
++	memcpy(w, d, MIN(n, (uint32_t)sizeof(w)));
++	if (sns_qlog_left > 0) {
++		sns_qlog_left--;
++		printf("BLUE SNS: qrtr: < control %u from %u:%#x: %#x %#x %#x %#x\n", w[0], h.src_node, h.src_port, w[1], w[2],
++		    w[3], w[4]);
++	}
++	switch (w[0]) {
++	case Q_HELLO:
++		qrtr_peer = h.src_node;
++		printf("BLUE SNS: qrtr: < HELLO from node %u: hello back, pd-mapper announced\n", h.src_node);
++		qrtr_ctrl(Q_HELLO, h.src_node, 0, 0, 0, 0);
++		pdm_announce(h.src_node);
++		break;
++	case Q_NEW_SERVER: {
++		if (!w[1] && !w[3]) {
++			break;	/* the end of a lookup's list */
++		}
++		lck_mtx_lock(&qsrv_lock);
++		int free_i = -1, i;
++		for (i = 0; i < 64; i++) {
++			if (qsrv[i].there && qsrv[i].service == w[1] && qsrv[i].node == w[3] && qsrv[i].port == w[4]) {
++				break;
++			}
++			if (!qsrv[i].there && free_i < 0) {
++				free_i = i;
++			}
++		}
++		if (i == 64 && free_i >= 0) {
++			qsrv[free_i].there = true;
++			qsrv[free_i].service = w[1];
++			qsrv[free_i].word = w[2];
++			qsrv[free_i].node = w[3];
++			qsrv[free_i].port = w[4];
++		}
++		lck_mtx_unlock(&qsrv_lock);
++		printf("BLUE SNS: qrtr: server: service %u (%#x) version %u instance %u at %u:%#x\n", w[1], w[1], w[2] & 0xffu,
++		    w[2] >> 8, w[3], w[4]);
++		break;
++	}
++	case Q_DEL_SERVER:
++		lck_mtx_lock(&qsrv_lock);
++		for (int i = 0; i < 64; i++) {
++			if (qsrv[i].there && qsrv[i].service == w[1] && qsrv[i].node == w[3] && qsrv[i].port == w[4]) {
++				qsrv[i].there = false;
++			}
++		}
++		lck_mtx_unlock(&qsrv_lock);
++		printf("BLUE SNS: qrtr: server gone: service %u instance %u at %u:%#x\n", w[1], w[2] >> 8, w[3], w[4]);
++		break;
++	case Q_NEW_LOOKUP:
++		/* ns.c ctrl_cmd_new_lookup: our matching servers, then an empty record */
++		printf("BLUE SNS: qrtr: node %u port %#x looks up service %u%s\n", h.src_node, h.src_port, w[1],
++		    (w[1] == 0 || w[1] == PDM_SERVICE) ? ": pd-mapper" : "");
++		if (w[1] == 0 || w[1] == PDM_SERVICE) {
++			uint32_t pkt[5] = { Q_NEW_SERVER, PDM_SERVICE, PDM_WORD, QRTR_NODE_APPS, PDM_PORT };
++			(void)qrtr_send(Q_NEW_SERVER, QRTR_PORT_CTRL, h.src_node, h.src_port, pkt, sizeof(pkt));
++		}
++		{
++			uint32_t pkt[5] = { Q_NEW_SERVER, 0, 0, 0, 0 };
++			(void)qrtr_send(Q_NEW_SERVER, QRTR_PORT_CTRL, h.src_node, h.src_port, pkt, sizeof(pkt));
++		}
++		break;
++	case Q_BYE:
++		printf("BLUE SNS: qrtr: < BYE from node %u\n", h.src_node);
++		break;
++	case Q_DEL_CLIENT:
++	case Q_DEL_LOOKUP:
++	case Q_RESUME_TX:
++		break;
++	default:
++		printf("BLUE SNS: qrtr: < control %u from %u:%#x: %#x %#x %#x %#x\n", w[0], h.src_node, h.src_port, w[1], w[2],
++		    w[3], w[4]);
++		break;
++	}
++}
++
++/* ---- 4. /dev/blueline-qrtr: QRTR ports of ours for userland's QMI clients (redfin 0956's ABI) ---- */
++
++struct qrtr_lookup {
++	uint32_t service, instance, node, port;
++};
++#define QRTR_LOOKUP		_IOWR('q', 1, struct qrtr_lookup)
++#define QRTR_PORTS		16
++#define QRTR_PORT_BASE		0x5000u
++#define QRTR_QUEUE_MAX		(64u << 10)
++#define QRTR_WRITE_MAX		0x4000u
++
++struct qrtr_dgram {
++	struct qrtr_dgram *next;
++	uint32_t node, port, length;
++	uint8_t data[];
++};
++static LCK_MTX_DECLARE(qport_lock, &sns_grp);
++static struct {
++	uint32_t claimed;
++	bool open;
++	pid_t pid;
++	struct qrtr_dgram *first, *last;
++	uint32_t queued, received, sent, dropped;
++	struct selinfo select;
++} qport[QRTR_PORTS];
++
++static bool
++qport_deliver(const struct qrtr_hdr *h, const uint8_t *data, uint32_t length)
++{
++	unsigned n = h->dst_port - QRTR_PORT_BASE;
++	struct qrtr_dgram *dg;
++	bool dropped = false;
++
++	if (h->dst_port < QRTR_PORT_BASE || n >= QRTR_PORTS) {
++		return false;
++	}
++	dg = kalloc_data(sizeof(*dg) + length, Z_WAITOK);
++	lck_mtx_lock(&qport_lock);
++	if (!qport[n].open || dg == NULL || qport[n].queued + length > QRTR_QUEUE_MAX) {
++		dropped = true;
++		qport[n].dropped++;
++	} else {
++		dg->next = NULL;
++		dg->node = h->src_node;
++		dg->port = h->src_port;
++		dg->length = length;
++		memcpy(dg->data, data, length);
++		if (qport[n].last != NULL) {
++			qport[n].last->next = dg;
++		} else {
++			qport[n].first = dg;
++		}
++		qport[n].last = dg;
++		qport[n].queued += length;
++		qport[n].received++;
++		wakeup(&qport[n]);
++		selwakeup(&qport[n].select);
++		dg = NULL;
++	}
++	lck_mtx_unlock(&qport_lock);
++	if (dg != NULL) {
++		kfree_data(dg, sizeof(*dg) + length);
++	}
++	if (dropped && qport[n].dropped <= 8) {
++		printf("BLUE SNS: qrtr: %u bytes from %u:%#x to our port %#x: %s, dropped\n", length, h->src_node, h->src_port,
++		    h->dst_port, qport[n].open ? "its queue is full" : "the port is not open");
++	}
++	return true;
++}
++
++static int
++qport_clone(__unused dev_t dev, int action)
++{
++	if (action == DEVFS_CLONE_ALLOC) {
++		for (int n = 0; n < QRTR_PORTS; n++) {
++			if (os_atomic_cmpxchg(&qport[n].claimed, 0u, 1u, acq_rel)) {
++				return n;
++			}
++		}
++	}
++	return -1;
++}
++
++static int
++qport_open(dev_t dev, __unused int flags, __unused int devtype, proc_t p)
++{
++	unsigned n = (unsigned)minor(dev);
++
++	if (n >= QRTR_PORTS || !qport[n].claimed) {
++		return ENXIO;
++	}
++	lck_mtx_lock(&qport_lock);
++	qport[n].open = true;
++	qport[n].pid = proc_pid(p);
++	qport[n].first = qport[n].last = NULL;
++	qport[n].queued = qport[n].received = qport[n].sent = qport[n].dropped = 0;
++	lck_mtx_unlock(&qport_lock);
++	printf("BLUE SNS: qrtr: port %#x opened by pid %d\n", QRTR_PORT_BASE + n, proc_pid(p));
++	return 0;
++}
++
++static int
++qport_close(dev_t dev, __unused int flags, __unused int devtype, __unused proc_t p)
++{
++	unsigned n = (unsigned)minor(dev);
++	struct qrtr_dgram *dg, *next;
++
++	if (n >= QRTR_PORTS) {
++		return 0;
++	}
++	lck_mtx_lock(&qport_lock);
++	qport[n].open = false;
++	dg = qport[n].first;
++	qport[n].first = qport[n].last = NULL;
++	qport[n].queued = 0;
++	selthreadclear(&qport[n].select);
++	lck_mtx_unlock(&qport_lock);
++	for (; dg != NULL; dg = next) {
++		next = dg->next;
++		kfree_data(dg, sizeof(*dg) + dg->length);
++	}
++	if (gch[CH_QRTR].open_acked && qrtr_peer != 0) {
++		qrtr_ctrl(Q_DEL_CLIENT, qrtr_peer, QRTR_NODE_APPS, QRTR_PORT_BASE + n, 0, 0);
++	}
++	printf("BLUE SNS: qrtr: port %#x closed (pid %d): %u sent, %u received, %u dropped\n", QRTR_PORT_BASE + n,
++	    qport[n].pid, qport[n].sent, qport[n].received, qport[n].dropped);
++	os_atomic_store(&qport[n].claimed, 0u, release);
++	return 0;
++}
++
++static int
++qport_write(dev_t dev, struct uio *uio, __unused int ioflag)
++{
++	unsigned n = (unsigned)minor(dev);
++	uint32_t address[2], length;
++	uint8_t *data;
++	int error;
++
++	if (n >= QRTR_PORTS || uio_resid(uio) < (user_ssize_t)sizeof(address) ||
++	    uio_resid(uio) > (user_ssize_t)(sizeof(address) + QRTR_WRITE_MAX)) {
++		return EINVAL;
++	}
++	length = (uint32_t)uio_resid(uio) - (uint32_t)sizeof(address);
++	if ((error = uiomove((caddr_t)address, sizeof(address), uio)) != 0) {
++		return error;
++	}
++	if (!gch[CH_QRTR].open_acked || qrtr_peer == 0) {
++		return ENOTCONN;
++	}
++	if (address[0] != qrtr_peer) {
++		return EHOSTUNREACH;
++	}
++	if (length == 0) {
++		return EINVAL;
++	}
++	data = kalloc_data(length, Z_WAITOK);
++	if (data == NULL) {
++		return ENOMEM;
++	}
++	error = uiomove((caddr_t)data, (int)length, uio);
++	if (error == 0) {
++		error = qrtr_send(Q_DATA, QRTR_PORT_BASE + n, address[0], address[1], data, length);
++	}
++	kfree_data(data, length);
++	if (error == 0) {
++		qport[n].sent++;
++	}
++	return error;
++}
++
++static int
++qport_read(dev_t dev, struct uio *uio, int ioflag)
++{
++	unsigned n = (unsigned)minor(dev);
++	struct qrtr_dgram *dg;
++	uint32_t address[2];
++	int error = 0;
++
++	if (n >= QRTR_PORTS || uio_resid(uio) < (user_ssize_t)sizeof(address)) {
++		return EINVAL;
++	}
++	lck_mtx_lock(&qport_lock);
++	while ((dg = qport[n].first) == NULL) {
++		if (ioflag & IO_NDELAY) {
++			lck_mtx_unlock(&qport_lock);
++			return EWOULDBLOCK;
++		}
++		error = msleep(&qport[n], &qport_lock, PCATCH | PZERO, "qrtr", NULL);
++		if (error != 0) {
++			lck_mtx_unlock(&qport_lock);
++			return error;
++		}
++	}
++	qport[n].first = dg->next;
++	qport[n].last = qport[n].first == NULL ? NULL : qport[n].last;
++	qport[n].queued -= dg->length;
++	lck_mtx_unlock(&qport_lock);
++	address[0] = dg->node;
++	address[1] = dg->port;
++	error = uiomove((caddr_t)address, sizeof(address), uio);
++	if (error == 0) {
++		error = uiomove((caddr_t)dg->data, (int)MIN((user_ssize_t)dg->length, uio_resid(uio)), uio);
++	}
++	kfree_data(dg, sizeof(*dg) + dg->length);
++	return error;
++}
++
++static int
++qport_select(dev_t dev, int which, void *wql, proc_t p)
++{
++	unsigned n = (unsigned)minor(dev);
++	int ready = 1;
++
++	if (which == FREAD && n < QRTR_PORTS) {
++		lck_mtx_lock(&qport_lock);
++		ready = qport[n].first != NULL;
++		if (!ready) {
++			selrecord(p, &qport[n].select, wql);
++		}
++		lck_mtx_unlock(&qport_lock);
++	}
++	return ready;
++}
++
++static int
++qport_ioctl(__unused dev_t dev, u_long cmd, caddr_t data, __unused int flag, __unused proc_t p)
++{
++	struct qrtr_lookup *lk = (struct qrtr_lookup *)data;
++
++	if (cmd != QRTR_LOOKUP) {
++		return ENOTTY;
++	}
++	lk->node = lk->port = 0;
++	lck_mtx_lock(&qsrv_lock);
++	for (unsigned i = 0; i < 64; i++) {
++		if (qsrv[i].there && qsrv[i].service == lk->service && (lk->instance == 0 || (qsrv[i].word >> 8) == lk->instance)) {
++			lk->instance = qsrv[i].word >> 8;
++			lk->node = qsrv[i].node;
++			lk->port = qsrv[i].port;
++			break;
++		}
++	}
++	lck_mtx_unlock(&qsrv_lock);
++	return 0;
++}
++
++static const struct cdevsw qport_cdevsw = {
++	.d_open = qport_open, .d_close = qport_close, .d_read = qport_read, .d_write = qport_write,
++	.d_ioctl = qport_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_ttys = NULL, .d_select = qport_select,
++	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_reserved_1 = eno_getc, .d_reserved_2 = eno_putc, .d_type = 0,
++};
++
++/* ---- 5. /dev/blueline-fastrpc: FastRPC messages to the SLPI and its answers (redfin 0950's ABI) ---- */
++
++#define FRPC_MSG_LEN		40u
++#define FRPC_ANS_MAX		256u
++#define FRPC_RING		64u
++
++static LCK_MTX_DECLARE(frpc_lock, &sns_grp);
++static struct {
++	bool open, gone;
++	pid_t pid;
++	uint32_t head, tail;	/* ring of answers */
++	uint32_t len[FRPC_RING];
++	uint8_t ans[FRPC_RING][FRPC_ANS_MAX];
++	uint32_t sent, answers, dropped;
++	struct selinfo select;
++} frpc;
++
++static void
++fastrpc_rx(const uint8_t *d, uint32_t n)
++{
++	lck_mtx_lock(&frpc_lock);
++	if (!frpc.open || frpc.head - frpc.tail >= FRPC_RING) {
++		frpc.dropped++;
++		lck_mtx_unlock(&frpc_lock);
++		if (frpc.dropped <= 8) {
++			printf("BLUE SNS: fastrpc: %u-byte answer dropped (%s)\n", n, frpc.open ? "ring full" : "nobody has the device open");
++		}
++		return;
++	}
++	uint32_t i = frpc.head % FRPC_RING;
++	frpc.len[i] = MIN(n, FRPC_ANS_MAX);
++	memcpy(frpc.ans[i], d, frpc.len[i]);
++	frpc.head++;
++	frpc.answers++;
++	wakeup(&frpc);
++	selwakeup(&frpc.select);
++	lck_mtx_unlock(&frpc_lock);
++}
++
++static void
++fastrpc_channel_gone(void)
++{
++	/* called with gl_lock held: frpc_lock is taken after gl_lock everywhere */
++	lck_mtx_lock(&frpc_lock);
++	frpc.gone = true;
++	wakeup(&frpc);
++	selwakeup(&frpc.select);
++	lck_mtx_unlock(&frpc_lock);
++}
++
++/*
++ * The FastRPC heap (Linux sdm845.dtsi fastrpc node: memory-region + qcom,vmids = HLOS, MSS_MSA, SSC_Q6, ADSP_Q6;
++ * fastrpc.c hands every buffer out of that region, hyp-assigned to all four at probe, RWX). The SLPI may touch
++ * only memory assigned to SSC_Q6: sl2 gave it plain /dev/pmem pages and cpu0 hung seconds later. One 4 MiB
++ * /dev/pmem kernel buffer (fastrpcd reaches it with pread/pwrite), assigned once, never freed or given back;
++ * fastrpcd takes pieces with FRPC_ALLOC (reset when it closes the device), and every message's buffer must lie
++ * inside it.
++ */
++#define FRPC_HEAP_SIZE		(4u << 20)
++#define FRPC_ALLOC		_IOWR('F', 1, struct frpc_alloc)
++struct frpc_alloc {
++	uint64_t size, align, pa;	/* /dev/pmem's struct pmem_alloc */
++};
++#define SVC_MP			0x0cu
++#define MP_ASSIGN		0x16u
++#define VMID_HLOS		3u
++#define VMID_SSC_Q6		5u
++#define VMID_ADSP_Q6		6u
++#define VMID_MSS_MSA		15u
++#define PERM_RWX		7u
++extern int blueline_pmem_kalloc(uint64_t size, uint64_t *pa);	/* blueline_pmem.c (0294 hunk) */
++
++static struct {
++	uint64_t pa, next;	/* next: bump offset */
++	int err;		/* the first failure, kept: no second try */
++	bool ready;
++} heap;
++
++struct sns_perm_info {
++	uint32_t vmid, perm;
++	uint64_t ctx;
++	uint32_t ctx_size, unused;
++};
++
++/* qcom_scm_assign_mem(heap, HLOS -> {HLOS, MSS_MSA, SSC_Q6, ADSP_Q6} RWX), as blueline_wifi.c's assign(). */
++static int
++heap_assign(void)
++{
++	static const uint32_t vm[4] = { VMID_HLOS, VMID_MSS_MSA, VMID_SSC_Q6, VMID_ADSP_Q6 };
++	uint64_t bpa, res[3] = { 0 };
++	unsigned resumes = 0;
++	uint8_t *b = blueline_scm_payload(128 + 4 * sizeof(struct sns_perm_info), &bpa);
++	if (!b) {
++		return ENOMEM;
++	}
++	*(uint32_t *)(void *)b = VMID_HLOS;
++	uint64_t *map = (uint64_t *)(void *)(b + 64);
++	map[0] = heap.pa;
++	map[1] = FRPC_HEAP_SIZE;
++	struct sns_perm_info *d = (struct sns_perm_info *)(void *)(b + 128);
++	for (int i = 0; i < 4; i++) {
++		d[i].vmid = vm[i];
++		d[i].perm = PERM_RWX;
++	}
++	const uint64_t args[7] = { bpa + 64, 16, bpa, 4, bpa + 128, 4 * sizeof(struct sns_perm_info), 0 };
++	printf("BLUE SNS: fastrpc heap %#llx+%#x: about to SMC MP_ASSIGN HLOS -> HLOS, MSS_MSA, SSC_Q6, ADSP_Q6 (rwx)\n",
++	    heap.pa, FRPC_HEAP_SIZE);
++	int64_t rc = blueline_scm_call(false, SCM_FNID(SVC_MP, MP_ASSIGN),
++	    SCM_ARGS(7, SCM_RO, SCM_VAL, SCM_RO, SCM_VAL, SCM_RO), args, 7, res, &resumes);
++	printf("BLUE SNS: fastrpc heap MP_ASSIGN -> %lld %s, x1 %#llx, %u resumes\n", (long long)rc, blueline_scm_err(rc),
++	    res[0], resumes);
++	return (rc || res[0]) ? EIO : 0;
++}
++
++/* frpc_lock held */
++static int
++heap_setup(void)
++{
++	if (heap.ready || heap.err) {
++		return heap.err;
++	}
++	if ((heap.err = blueline_pmem_kalloc(FRPC_HEAP_SIZE, &heap.pa)) != 0) {
++		printf("BLUE SNS: fastrpc heap: no %u bytes from /dev/pmem (%d)\n", FRPC_HEAP_SIZE, heap.err);
++		return heap.err;
++	}
++	if ((heap.err = heap_assign()) != 0) {
++		return heap.err;	/* ownership unknown now: never used, never freed */
++	}
++	heap.ready = true;
++	return 0;
++}
++
++static bool
++heap_holds(uint64_t pa, uint64_t n)
++{
++	return heap.ready && pa >= heap.pa && n <= FRPC_HEAP_SIZE && pa - heap.pa <= FRPC_HEAP_SIZE - n;
++}
++
++static int
++frpc_ioctl(__unused dev_t dev, u_long cmd, caddr_t data, __unused int flag, __unused proc_t p)
++{
++	if (cmd != FRPC_ALLOC) {
++		return ENOTTY;
++	}
++	struct frpc_alloc *a = (struct frpc_alloc *)(void *)data;
++	uint64_t align = a->align > PAGE_SIZE ? a->align : PAGE_SIZE;
++	uint64_t size = round_page(a->size);
++	if (!size || (align & (align - 1))) {
++		return EINVAL;
++	}
++	lck_mtx_lock(&frpc_lock);
++	int err = heap_setup();
++	if (!err) {
++		uint64_t at = (heap.next + align - 1) & ~(align - 1);
++		if (size > FRPC_HEAP_SIZE || at > FRPC_HEAP_SIZE - size) {
++			err = ENOSPC;
++		} else {
++			a->pa = heap.pa + at;
++			heap.next = at + size;
++		}
++	}
++	lck_mtx_unlock(&frpc_lock);
++	return err;
++}
++
++static void slpi_boot_thread_start(void);
++
++static int
++frpc_open(__unused dev_t dev, __unused int flags, __unused int devtype, proc_t p)
++{
++	lck_mtx_lock(&frpc_lock);
++	if (frpc.open) {
++		lck_mtx_unlock(&frpc_lock);
++		return EBUSY;
++	}
++	frpc.open = true;
++	frpc.gone = false;
++	frpc.pid = proc_pid(p);
++	frpc.head = frpc.tail = 0;
++	frpc.sent = frpc.answers = frpc.dropped = 0;
++	lck_mtx_unlock(&frpc_lock);
++	printf("BLUE SNS: fastrpc: opened by pid %d (SLPI %s, channel %s)\n", proc_pid(p), sl_state_name[sl.state],
++	    gch[CH_FASTRPC].open_acked ? "open" : "not open yet");
++	if (sns_mode == 2 && sl.state == 0) {
++		slpi_boot_thread_start();
++	}
++	return 0;
++}
++
++static int
++frpc_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused proc_t p)
++{
++	lck_mtx_lock(&frpc_lock);
++	frpc.open = false;
++	heap.next = 0;	/* fastrpcd's pieces go with it (a new fastrpcd attaches again) */
++	selthreadclear(&frpc.select);
++	lck_mtx_unlock(&frpc_lock);
++	printf("BLUE SNS: fastrpc: closed (pid %d): %u messages, %u answers, %u dropped\n", frpc.pid, frpc.sent, frpc.answers,
++	    frpc.dropped);
++	return 0;
++}
++
++static int
++frpc_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
++{
++	uint8_t m[FRPC_MSG_LEN];
++	int error;
++
++	if (uio_resid(uio) != FRPC_MSG_LEN) {
++		return EINVAL;
++	}
++	if ((error = uiomove((caddr_t)m, FRPC_MSG_LEN, uio)) != 0) {
++		return error;
++	}
++	if (frpc.gone) {
++		return ECONNRESET;
++	}
++	uint64_t maddr, msize;	/* struct frpc_msg: client, thread, ctx, handle, sc, addr (session << 32 | pa), size */
++	memcpy(&maddr, m + 24, 8), memcpy(&msize, m + 32, 8);
++	if (msize && !heap_holds(maddr & 0xffffffffull, msize)) {
++		printf("BLUE SNS: fastrpc: message buffer %#llx+%#llx outside the assigned heap: refused\n", maddr, msize);
++		return EFAULT;
++	}
++	if (!gch[CH_FASTRPC].open_acked || !gch[CH_FASTRPC].remote_open) {
++		return ENOTCONN;
++	}
++	error = gl_tx(CH_FASTRPC, m, FRPC_MSG_LEN);
++	if (error == 0) {
++		frpc.sent++;
++	}
++	return error;
++}
++
++static int
++frpc_read(__unused dev_t dev, struct uio *uio, int ioflag)
++{
++	uint8_t a[FRPC_ANS_MAX];
++	uint32_t len;
++	int error;
++
++	lck_mtx_lock(&frpc_lock);
++	while (frpc.head == frpc.tail) {
++		if (frpc.gone) {
++			lck_mtx_unlock(&frpc_lock);
++			return ECONNRESET;
++		}
++		if (ioflag & IO_NDELAY) {
++			lck_mtx_unlock(&frpc_lock);
++			return EWOULDBLOCK;
++		}
++		error = msleep(&frpc, &frpc_lock, PCATCH | PZERO, "fastrpc", NULL);
++		if (error) {
++			lck_mtx_unlock(&frpc_lock);
++			return error;
++		}
++	}
++	uint32_t i = frpc.tail % FRPC_RING;
++	len = frpc.len[i];
++	memcpy(a, frpc.ans[i], len);
++	frpc.tail++;
++	lck_mtx_unlock(&frpc_lock);
++	return uiomove((caddr_t)a, (int)MIN((user_ssize_t)len, uio_resid(uio)), uio);
++}
++
++static int
++frpc_select(__unused dev_t dev, int which, void *wql, proc_t p)
++{
++	int ready = 1;
++
++	if (which == FREAD) {
++		lck_mtx_lock(&frpc_lock);
++		ready = frpc.head != frpc.tail || frpc.gone;
++		if (!ready) {
++			selrecord(p, &frpc.select, wql);
++		}
++		lck_mtx_unlock(&frpc_lock);
++	}
++	return ready;
++}
++
++static const struct cdevsw frpc_cdevsw = {
++	.d_open = frpc_open, .d_close = frpc_close, .d_read = frpc_read, .d_write = frpc_write,
++	.d_ioctl = frpc_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_ttys = NULL, .d_select = frpc_select,
++	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_reserved_1 = eno_getc, .d_reserved_2 = eno_putc, .d_type = 0,
++};
++
++/* ---- sysctls, start ---- */
++
++static int
++sysctl_blue_slpi_services SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	char text[64 * 28];
++	int at = 0;
++
++	text[0] = 0;
++	lck_mtx_lock(&qsrv_lock);
++	for (unsigned i = 0; i < 64 && at < (int)sizeof(text) - 28; i++) {
++		if (qsrv[i].there) {
++			at += snprintf(text + at, sizeof(text) - (size_t)at, "%s%u:%u@%u:%u", at ? "," : "", qsrv[i].service,
++			    qsrv[i].word >> 8, qsrv[i].node, qsrv[i].port);
++		}
++	}
++	lck_mtx_unlock(&qsrv_lock);
++	return SYSCTL_OUT(req, text, strlen(text) + 1);
++}
++SYSCTL_PROC(_kern, OID_AUTO, blue_slpi_services, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
++    0, 0, sysctl_blue_slpi_services, "A", "BLUE SNS: QRTR services the SLPI has told of, svc:inst@node:port");
++
++static int
++sysctl_blue_slpi SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	char text[448];
++	uint32_t v = 0;
++	bool in = sl.smem && sl.pa_off && smp2p_in(&v);
++	int k = snprintf(text, sizeof(text), "%s smp2p=%s%#x qrtr=%s peer=%u datagrams=%u pdm=%u fastrpc=%s sent=%u answers=%u irqs=%u",
++	    sl_state_name[sl.state], in ? "" : "-", v, gch[CH_QRTR].open_acked ? "open" : "closed", qrtr_peer, qrtr_datagrams,
++	    pdm_requests, gch[CH_FASTRPC].open_acked && gch[CH_FASTRPC].remote_open ? "open" : "closed", frpc.sent,
++	    frpc.answers, gl_irqs);
++	if (k > 0 && (size_t)k < sizeof(text)) {
++		k += snprintf(text + k, sizeof(text) - (size_t)k, " glink_tx_waits=%u drops=%u read_notifs=%u tx_fails=%u/%u",
++		    gl.tx_waits, gl.tx_drops, gl.read_notifs, gch[CH_QRTR].tx_fails, gch[CH_FASTRPC].tx_fails);
++	}
++	if (sl_crash[0] && k > 0 && (size_t)k < sizeof(text)) {
++		snprintf(text + k, sizeof(text) - (size_t)k, " crash=\"%s\"", sl_crash);
++	}
++	return SYSCTL_OUT(req, text, strlen(text) + 1);
++}
++SYSCTL_PROC(_kern, OID_AUTO, blue_slpi, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
++    0, 0, sysctl_blue_slpi, "A", "BLUE SNS: SLPI state");
++
++/*
++ * kern.blue_socinfo: SMEM item 137 (Linux soc/qcom/socinfo.c), what Android shows in /sys/devices/soc0 and the
++ * SLPI's registry asks fastrpcd for (sns_reg_config: soc_id, revision, hw_platform, platform_version,
++ * platform_subtype_id): "id=321 version=0x20001 hw_platform=N platform_version=0x... subtype=N".
++ */
++#define SMEM_ITEM_SOCINFO	137u
++static int
++sysctl_blue_socinfo SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	char text[160];
++	uint32_t w[17] = { 0 }, sz = 0, off;
++
++	if (!sl.smem) {
++		sl.smem = ml_io_map(SMEM_PA, SMEM_SIZE);
++	}
++	if (!sl.pg_off) {
++		smem_parts();
++	}
++	off = sl.smem ? smem_find(sl.pg_off, sl.pg_size, sl.pg_cl, SMEM_ITEM_SOCINFO, &sz) : 0;
++	if (!off || sz < 68) {
++		snprintf(text, sizeof(text), "none (smem item 137: offset %#x, %u bytes)", off, sz);
++	} else {
++		for (int i = 0; i < 17; i++) {
++			w[i] = rd(sl.smem + off + 4u * (uint32_t)i);
++		}
++		/* format, id, version, build_id[32], raw_id, raw_version, hw_platform, platform_version, accessory, subtype */
++		snprintf(text, sizeof(text), "format=%#x id=%u version=%#x hw_platform=%u platform_version=%#x subtype=%u",
++		    w[0], w[1], w[2], w[13], w[14], w[16]);
++	}
++	return SYSCTL_OUT(req, text, strlen(text) + 1);
++}
++SYSCTL_PROC(_kern, OID_AUTO, blue_socinfo, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
++    0, 0, sysctl_blue_socinfo, "A", "BLUE SNS: SMEM socinfo (item 137)");
++
++static void
++slpi_watch(void)
++{
++	/* After the boot: the SLPI's fatal bit (it has no watchdog line to us here) and its crash reason. */
++	uint32_t v = 0, last = ~0u;
++	for (;;) {
++		IOSleep(1000);
++		if (!smp2p_in(&v)) {
++			continue;
++		}
++		if (v != last) {
++			printf("BLUE SNS: slpi smp2p bits %#x%s\n", v, (v & SMP2P_FATAL) ? " FATAL" : "");
++			last = v;
++		}
++		if ((v & SMP2P_FATAL) && sl.state == 2) {
++			sl.state = 4;
++			crash_reason();
++			lck_mtx_lock(&gl_lock);
++			fastrpc_channel_gone();
++			lck_mtx_unlock(&gl_lock);
++		}
++	}
++}
++
++static void
++slpi_thread(void *arg __unused, wait_result_t w __unused)
++{
++	sl.state = 1;
++	uint64_t t0 = mach_absolute_time();
++	if (!slpi_boot()) {
++		sl.state = 3;
++		printf("BLUE SNS: SLPI boot failed after %u ms\n", ms_since(t0));
++		return;
++	}
++	sl.state = 2;
++	printf("BLUE SNS: SLPI up after %u ms; GLINK next\n", ms_since(t0));
++	if (!gl_up()) {
++		printf("BLUE SNS: no IPCRTR channel from the SLPI\n");
++	}
++	slpi_watch();
++}
++
++static void
++slpi_boot_thread_start(void)
++{
++	if (os_atomic_xchg(&sl.booting, 1u, relaxed)) {
++		return;
++	}
++	thread_t th;
++	if (kernel_thread_start(slpi_thread, NULL, &th) != KERN_SUCCESS) {
++		printf("BLUE SNS: no thread\n");
++		return;
++	}
++	thread_deallocate(th);
++}
++
++/* bsd/dev/sweet_ufs.c, after the audio start. */
++void
++blueline_slpi_start(void)
++{
++	PE_parse_boot_argn("bluesns", &sns_mode, sizeof(sns_mode));
++	if (sns_mode <= 0) {
++		return;
++	}
++	int ql = 0;
++	PE_parse_boot_argn("bluesns_qlog", &ql, sizeof(ql));
++	sns_qlog_left = ql ? 300 : 0;
++
++	int major = cdevsw_add(-1, &qport_cdevsw);
++	void *qn = major < 0 ? NULL : devfs_make_node_clone(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0600,
++	    qport_clone, "blueline-qrtr");
++	int fmajor = cdevsw_add(-1, &frpc_cdevsw);
++	void *fn = fmajor < 0 ? NULL : devfs_make_node(makedev(fmajor, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0600,
++	    "blueline-fastrpc");
++	printf("BLUE SNS: bluesns=%d: /dev/blueline-qrtr %s, /dev/blueline-fastrpc %s; SLPI %s\n", sns_mode,
++	    qn ? "ready" : "FAILED", fn ? "ready" : "FAILED", sns_mode == 2 ? "boots when fastrpcd opens the device" : "boots now");
++	if (sns_mode == 1) {
++		slpi_boot_thread_start();
++	}
++}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
+diff -ruN a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c	2026-12-02 22:28:44
++++ b/bsd/dev/sweet_ufs.c	2026-12-02 22:28:44
+@@ -1220,6 +1220,11 @@
+ 		blueline_audio_start();
+ 	}
+ 	{
++		/* The SLPI (sensors): boot, GLINK, QRTR, /dev/blueline-qrtr and -fastrpc; off unless bluesns=N (0294). */
++		extern void blueline_slpi_start(void);
++		blueline_slpi_start();
++	}
++	{
+ 		/* Camera sensor chip-ID probe, off unless bluecam=N (patch 0188, blueline_camera_probe.c). */
+ 		extern void blueline_camera_start(void);
+ 		blueline_camera_start();

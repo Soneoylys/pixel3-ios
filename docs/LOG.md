@@ -2228,3 +2228,76 @@ software encoder for either; the SDM845 encoder (Venus) has no iOS driver.
 
 **Stability count (2026-11-26).** The 183 test boots of 2026-11-25/26 (each 2-5 min, apps launched in most):
 0 SpringBoard crashes; backboardd crashed (14 times) only in msys4, an experimental Metal build.
+
+**Sensors: SLPI bring-up (0294, 2026-12-02).** `bluesns=2`: the SLPI boots when fastrpcd opens `/dev/blueline-fastrpc`.
+Firmware: `slpi.mdt` + 24 segments from the vendor image (`work/fw/slpi`, ADT node `blueline-slpi` via
+`mkadt.py --slpi-fw`); relocatable, linked at 0x94a00000, loaded at the downstream carve-out 0x98700000.
+- SMEM socinfo (item 137, `kern.blue_socinfo`): id 321 (SDM845) rev 2.1, hw_platform 5, platform_version 0x20028:
+  the production `b1_*` sensor configs apply. fastrpcd's served tree (`tools/sensors/hexagon-put.sh`) gets
+  `sys/devices/soc0/*` from it, hw_platform "OEM".
+- sl1: PAS init_image / mem_setup / auth_and_reset 0, READY after 54 ms, then cpu0 took no interrupt for 3.7 s
+  (WDT panic). Cause: the lcx/lmx proxy votes used aux_len/2 = 16 levels; cmd-db pads the table with zeros, so
+  hlvl 15 was not a level (vlvl 0). rpmhpd ends the table at the first zero after level 0: lcx has 8 levels, lmx 5.
+- sl2 (fixed votes): READY 55 ms, handover 66 ms, proxy votes off; GLINK VERSION 1, channels `fastrpcglink-apps-dsp`,
+  `IPCRTR` open (`glink_ssr`, `LOOPBACK_CTL_DSPS` acked and left); QRTR HELLO from node 9; services 0x42 i90,
+  0x2b, 0xf i48/49, 0x33 i8/12, 0x18 i83, **0x190 (SEE) i0**, 0xe8, 0x421; pd-mapper answers `tms/pdr_enabled`.
+  A few seconds after fastrpcd allocated its first buffer (plain `/dev/pmem` page), cpu0 stopped again
+  (`wait_while_equals32` panic on cpu7, TZ XPU counters 0).
+- Linux and Bergamota give the SLPI only a FastRPC heap hyp-assigned to {HLOS, MSS_MSA, SSC_Q6, ADSP_Q6}
+  (sdm845.dtsi `qcom,vmids`). 0294 now does the same: one 4 MiB `/dev/pmem` kernel buffer, MP_ASSIGN once,
+  fastrpcd allocates with `FRPC_ALLOC` on `/dev/blueline-fastrpc`, and messages whose buffer is outside it are refused.
+- sl3 (assigned heap): MP_ASSIGN 0, the phone stays up. fastrpcd served 1000+ calls: the SLPI listed the 35
+  configs, chose the `b1_*` variants for platform_version 0x20028 (SAR polled every 250 ms), and wrote its parsed
+  registry under `persist/sensors/registry/registry` (userdata). 8 s later: SMP2P fatal, crash reason
+  `err_qdi.c:456:EF:sensor_process:1:sar.cc:27:chre_utils fatal` (firmware strings: "Failed to initialize ASH SEE
+  helper"). ios-redfin saw the same on the Pixel 5: CHRE's SEE helper gives up if its sensors are not published
+  within seconds; its fastrpcd lists the needed sensors first. Our ranking still had the Pixel 5 parts; now
+  sx932x, tmd2725, bmi160, lis2mdl, bmp380 (board `b1_`/`b1c1_` first), then `sns_*`.
+- sl4 (Pixel 3 ranking, registry from userdata): the same fatal after 10 s. sl5 (`sensd --list` in the window):
+  SEE 400 answers, but no accel/gyro/light/prox/mag/pressure published; same fatal. In all three runs the SLPI
+  stops sending FastRPC requests part way through the registry (1000, 208, 706 calls), then dies ~9 s later.
+  Two GLINK bugs found: (1) a full TX FIFO dropped the command, and the callers ignore it: each lost
+  RX_DONE_REUSE costs the SLPI one intent for good; qcom_glink_tx waits for room. (2) READ_NOTIF rang the
+  doorbell before advancing our RX tail. Now: wait up to 1 s for room, advance then kick; counters in
+  `kern.blue_slpi` (glink_tx_waits, drops, read_notifs). sl6 tests it.
+- sl6 (GLINK fixes; counters stayed 0: TX never full, no READ_NOTIF, so not what changed): `sensd --list` inside
+  the window found **BMI160 accel + gyro, TMD2725 ambient_light + proximity, LIS2MDL mag, BMP380 pressure**;
+  the SLPI still died 10 s after attach (same `sar.cc` fatal). sl7 (`sensd --lookup`, new): ASH_CAL accel_cal /
+  gyro_cal / mag_cal (Google), sensor_temperature, motion_detect published; **`sar` never published**, although
+  every `sx932x_0*` registry item was served (I2C bus 1, 0x28, polled every 250 ms). Stock DT: no apps-side pin
+  or rail for it (GPIO 132 in the overlays is the p9221 wireless-charger interrupt of an older board id).
+- sl8 (diagnostic: registry without the `sx932x` JSONs, `HEXAGON_SKIP=sx932x`, tree `hexagon-nosar`; with no SLPI
+  there is no SAR back-off either, so this lowers nothing): no `sar.cc` fatal. **First samples:**
+  `sensd --stream accel` 19 samples, about (0.57, 0.67, 9.79) m/s^2 flat on the desk, orientation 5 (face up).
+  fastrpcd's connection reset 8 s after attach (the sensor user PD restarted: the crash text became
+  "SFR Init: wdog or kernel error suspected."); fastrpcd exited for launchd, but no job restarted it, and the
+  later streams got no answer. Now `tools/sensors/launchd-add.py` adds a KeepAlive fastrpcd job to the test
+  launchd.plist (ios-redfin's org.iosonpixel.fastrpcd).
+- sl9 (fastrpcd as a KeepAlive launchd job, no-SAR tree): sensors list at boot, accel streams again (19 samples,
+  orientation 5), then the SLPI dies about 7 s after attach ("SFR Init: wdog or kernel error suspected": no reason
+  written, so probably a watchdog bite). launchd restarts fastrpcd as designed, but the kernel has no SSR, so the
+  SLPI stays down. The interrupts are on apps-TLMM GPIOs (BMI160 117/118, TMD2725 120, SX932x 132; Linux
+  sdm845 gives them no special function); our kernel touches only 121 (FPC) and 125 (touch).
+- sl10/sl11: the `sar.cc` fatal also happens without any SX932x JSON: `sar.cc` is CHRE's utility file, and the
+  user PD `sensor_process` (CHRE, ASH) dies about 10 s after attach; root-PD sensors keep working until a stream
+  wakes something in the dead PD (sl10: accel at +45 s gave 84 samples, then the root died). CHRE's SEE helper
+  (AOSP `SeeHelper::init`) waits on `remote_proc_state` and `resampler`; sl11: `resampler` and the ASH_CAL sensors
+  published, **`remote_proc_state` never did**. That SEE sensor waits on an AP SMP2P entry: downstream
+  `smp2p_sleepstate.c` (crosshatch 4.9) makes outbound entry **"sleepstate"** to pid 3 and sets bit 12
+  (`PROC_AWAKE_ID`) at probe. 0294 now adds it to item 430 next to `master-kernel`.
+- **sl12 (that kernel, full vendor tree incl. SAR): all six sensors stream, SLPI stays up.** `remote_proc_state`
+  published; no PD death (fastrpcd ran from boot without a reset). `sensd --stream` 4 s each: accel 191 samples
+  (orientation 5, face up), gyro 191 (~0.003 rad/s at rest), ambient_light 38 (0 lux: dark desk, to recheck), prox
+  182, mag 198, pressure 19 (100.64 kPa); accel again 30 s later, 10 s: 493 samples. `sar` still not published
+  (no effect seen). Next: wire to CoreMotion / HID (rotation, auto-brightness).
+- 0295/0296 (from ios-redfin 0971/0972, MIT): sensor HID services (accel, gyro, ALS, prox, compass, pressure,
+  orientation; Apple vendor page 0xff00 usages) and `/dev/redwood-motion`, which sensd `--daemon` feeds.
+  Changes: off unless `sweetmotion=MASK` (redfin defaulted to 0x77), init next to `blueline_slpi_start`.
+  `tools/sensors/launchd-add.py --sensd` adds redfin's sensd job. Not yet run on the phone.
+- **sl13 (0295/0296, `sweetmotion=0x77`, fastrpcd + sensd launchd jobs): the sensors reach iOS.** sensd
+  `--daemon` found all six 2 s after start; iOS opened every registered service (accel, gyro, ALS, compass,
+  pressure, orientation: 1 client each; prox left out as redfin advises). ALS: ReportInterval 100 ms set by iOS,
+  209 events (0 lux: dark room at night). Orientation: sensd posted 5 (face up) to locationd. Accel/gyro/compass/
+  pressure: clients but no rate asked yet (no app using CoreMotion). Not yet seen: a rotation (needs the phone
+  turned by hand) and the backlight following the ALS (kmsg wraps; recheck with a lit room).
+
