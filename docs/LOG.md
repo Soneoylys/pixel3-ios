@@ -1793,6 +1793,9 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   finger-down + partial sample (status 271) + EnrollContinue; enrolment done with TA finger id assigned; catacomb
   saved by biometrickitd (55.7 KB user blob + master.cat, committed clean). Later touches match the finger
   (score 141, update_template after each). First Touch ID enrolment through iOS on this port.
+- ti2 lock screen: the owner's finger unlocks the phone ("SWEET AKS: Touch ID unlocked the keybag"; kern.sweet_mesa_state
+  match_delivered 9, refused 0, bio_unlock 1). Matches are unverified (the TA's HAT is not checked by keymaster), as on
+  redfin. Open: visual glitches on the lock screen (owner report).
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
