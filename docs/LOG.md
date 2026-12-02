@@ -2273,4 +2273,9 @@ Firmware: `slpi.mdt` + 24 segments from the vendor image (`work/fw/slpi`, ADT no
   "SFR Init: wdog or kernel error suspected."); fastrpcd exited for launchd, but no job restarted it, and the
   later streams got no answer. Now `tools/sensors/launchd-add.py` adds a KeepAlive fastrpcd job to the test
   launchd.plist (ios-redfin's org.iosonpixel.fastrpcd).
+- sl9 (fastrpcd as a KeepAlive launchd job, no-SAR tree): sensors list at boot, accel streams again (19 samples,
+  orientation 5), then the SLPI dies about 7 s after attach ("SFR Init: wdog or kernel error suspected": no reason
+  written, so probably a watchdog bite). launchd restarts fastrpcd as designed, but the kernel has no SSR, so the
+  SLPI stays down. The interrupts are on apps-TLMM GPIOs (BMI160 117/118, TMD2725 120, SX932x 132; Linux
+  sdm845 gives them no special function); our kernel touches only 121 (FPC) and 125 (touch).
 
