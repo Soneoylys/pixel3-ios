@@ -10,6 +10,10 @@ m = MachO(IN)
 d = m.d
 B = m.seg('__TEXT').vmaddr
 PG = 0x4000
+# 16K pages are counted from __TEXT (B), not from 0: the cache places images only 4K aligned, and dyld maps each
+# segment at load address + (vmaddr - B), so (vmaddr - B) must be 16K aligned.
+al_dn = lambda a: B + ((a - B) & ~(PG - 1))
+al_up = lambda a: B + ((a - B + PG - 1) & ~(PG - 1))
 log = lambda *a: print('relink:', *a)
 
 # ---------- cache address -> symbol (ipsw a2s, cached) ----------
@@ -47,7 +51,7 @@ def set_ptr(a, v): struct.pack_into('<Q', d, m.foff(a), v)
 
 # new segment __RLGOT: mirrored cache GOT pages + extra slots + string pool
 X = m.seg('__EXTRA_OBJC')
-RL = (X.vmaddr + X.vmsize + PG - 1) & ~(PG - 1)
+RL = al_up(X.vmaddr + X.vmsize)
 rl_pages = {}            # cache 4K page -> RL page address
 rl = bytearray()
 def rl_page(cp):
@@ -205,6 +209,13 @@ for c in own_classes:
     ro = m.u64(c + 32) & ~7; bp = m.u64(ro + 40)
     if bp and in_img(bp): plist(bp)
 log('objc: %d protocols checked' % len(seen))
+# __objc_imageinfo: OptimizedByDyld (1 << 3) makes libobjc look the image up in the cache's preoptimised header
+# tables (map_images_nolock stored into cache text); cleared, with the version word libobjc expects (0)
+for c in m.sects:
+    if c.name == '__objc_imageinfo':
+        v, fl = struct.unpack_from('<II', d, c.offset)
+        struct.pack_into('<II', d, c.offset, 0, fl & ~(1 << 3) & ~(1 << 7))
+        log('objc: imageinfo version %#x flags %#x -> 0 %#x' % (v, fl, fl & ~(1 << 3) & ~(1 << 7)))
 
 # ---------- 5. data pointers ----------
 cnt = collections.Counter()
@@ -239,21 +250,68 @@ for c in m.sects:
         for i in range(c.size // 8):
             fix[c.addr + 8 * i] = ('bind', syms[ind[c.r1 + i]][0])
 
+# ---------- 5b. relative method lists -> pointer method lists in __RLGOT ----------
+# The cache's relative method lists name their selectors through a selector-reference pool dyldex built in
+# __EXTRA_OBJC. That pool is not an __objc_selrefs section, so libobjc never registers it: the names are plain
+# string pointers, lookups by SEL fail (-[BiometricKitXPCServerMesa init] was never called; the superclass's ran).
+# Each relative list becomes a classic list (entsize 24: SEL as a string pointer, types, IMP) in writable
+# __RLGOT, which libobjc uniques and sorts like any non-cache image's, and every pointer to the old list
+# (class ro, category, protocol) is moved to the new one.
+mlmap = {}; n_m = 0
+a = ml.addr
+while a < ml.addr + ml.size:
+    es, cnt_ = struct.unpack_from('<2I', d, m.foff(a))
+    if es & 0xffff == 0: a += 4; continue
+    size = es & 0xfffc
+    if es & 0x80000000 and size == 12:
+        nl = rl_extra(8 + 24 * cnt_)
+        struct.pack_into('<2I', rl, nl - RL, 24, cnt_)
+        for i in range(cnt_):
+            e = a + 8 + 12 * i
+            sref = e + sx(m.u32(e), 32)
+            sel = m.u64(sref)
+            if not in_img(sel):
+                sys.exit('relink: method list %#x entry %d: selector %#x outside the image' % (a, i, sel))
+            types = e + 4 + sx(m.u32(e + 4), 32)
+            imp = e + 8 + sx(m.u32(e + 8), 32)
+            for k, t in enumerate((sel, types, imp)):
+                fix[nl + 8 + 24 * i + 8 * k] = ('rebase', t)
+            n_m += 1
+        mlmap[a] = nl
+    a += 8 + size * cnt_
+n_re = 0
+for p, (k, t) in list(fix.items()):
+    if k == 'rebase' and t in mlmap and not (RL <= p < RL + len(rl)):
+        fix[p] = ('rebase', mlmap[t]); n_re += 1
+log('objc: %d relative method lists (%d methods) -> pointer lists in __RLGOT, %d references moved'
+    % (len(mlmap), n_m, n_re))
+
 # ---------- 6. new layout ----------
 segs = [g for g in m.segs if g.name != '__LINKEDIT']
 lay = []                 # (name, oldvm, newvm, vmsize, fileoff, data bytes, prot, sects)
 fo = 0
 for g in segs:
-    lo = g.vmaddr & ~(PG - 1) if g.name != '__TEXT' else g.vmaddr
+    lo = al_dn(g.vmaddr)
     hi = g.vmaddr + g.vmsize
     end_file = g.vmaddr + g.filesize
+    if lay and lo < lay[-1]['lo'] + lay[-1]['vmsize']:
+        # shares a 16K page with the segment before it (dyldex's __EXTRA_OBJC right after __DATA_DIRTY):
+        # becomes part of that segment, so a segment without sections only
+        p = lay[-1]
+        assert not g.sects and p['seg'].initprot == g.initprot, (g.name, p['name'])
+        p['blob'].extend(b'\0' * (end_file - p['lo'] - len(p['blob'])))
+        p['blob'][g.vmaddr - p['lo']:] = d[g.fileoff:g.fileoff + g.filesize]
+        p['vmsize'] = al_up(max(hi, p['lo'] + p['vmsize'])) - p['lo']
+        fo = p['fileoff'] + len(p['blob'])
+        log('layout: %s merged into %s (shared 16K page)' % (g.name, p['name']))
+        continue
     blob = bytearray(end_file - lo)
     blob[g.vmaddr - lo:] = d[g.fileoff:g.fileoff + g.filesize]
-    fo = (fo + PG - 1) & ~(PG - 1)
-    lay.append(dict(name=g.name, lo=lo, vmsize=((hi + PG - 1) & ~(PG - 1)) - lo, fileoff=fo, blob=blob, seg=g))
+    fo = lo - B             # flat: fileoff == vmaddr (see below)
+    lay.append(dict(name=g.name, lo=lo, vmsize=al_up(hi) - lo, fileoff=fo, blob=blob, seg=g))
     fo += len(blob)
 # __RLGOT
-fo = (fo + PG - 1) & ~(PG - 1)
+fo = RL - B
 lay.append(dict(name='__RLGOT', lo=RL, vmsize=(len(rl) + PG - 1) & ~(PG - 1), fileoff=fo, blob=rl, seg=None))
 fo += len(rl)
 def lay_of(a):
@@ -312,8 +370,12 @@ def put(k, b):
 for k, b in (('rebase', rb), ('bind', bd), ('export', exports), ('fstarts', fstarts), ('dic', dic),
              ('sym', nl), ('ind', indb), ('str', strs)):
     put(k, b)
-le_fo = (fo + PG - 1) & ~(PG - 1)
-le_vm = (lay[-1]['lo'] + lay[-1]['vmsize'] + PG - 1) & ~(PG - 1)
+le_vm = al_up(lay[-1]['lo'] + lay[-1]['vmsize'])
+# Flat file: every segment's fileoff equals its vmaddr, as ld64 lays out. dyld (iOS 16) checks the image before
+# mapping it, on the file mapped as is, and finds sections there by vmaddr (MachOAnalyzer::hasSwiftOrObjC reads
+# __objc_imageinfo at header + sectAddr from neverUnload); with the cache's VM gaps kept that would point past
+# the file's end. The gaps become zeros in the file (about 137 MB for libBKDM1).
+le_fo = le_vm - B
 abs_ = lambda k: le_fo + leo[k]
 
 # ---------- 8. load commands ----------

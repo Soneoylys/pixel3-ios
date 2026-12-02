@@ -1773,6 +1773,23 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   one no-match (-211). Template deleted after the test, DB empty, TA unloaded; 3 RPMB writes (counter 5285).
   No hang across the run. First Touch ID enrol + match on this port, TrustZone side complete.
 
+**Touch ID iOS side: biometrickitd reaches the TA (ti1, 0293, 2026-12-02).**
+- Pieces: SweetMesa persona (0293, from ios-redfin 1192+), `/arm-io/mesa` ADT node (`mkadt.py --mesa`), sweetfpcd
+  as a launchd job (`fpcd_start` loads cmnlib64 + the FPC TA, km version/HMAC, then execs it), biometrickitd
+  `-module 1` job, MG `touch-id` + `HasMesa` (adding `mesa` makes MG drop the whole cache), the iPhone 8's
+  libBKDM1 relinked out of its cache (`tools/bkdm-relink`).
+- Relink fixes, each found on the phone: dyld read `__objc_imageinfo` from the file mapping before mapping
+  segments (SIGSEGV in `hasSwiftOrObjC`) -> flat file; libobjc stored into the shared region for an image
+  flagged OptimizedByDyld (SIGBUS in `map_images_nolock`) -> flag cleared; relative method lists named their
+  selectors through dyldex's pool in `__EXTRA_OBJC`, which libobjc never uniques. 115 of 155 methods of
+  `BiometricKitXPCServerMesa` were unreachable by SEL (`objccheck`), so `init` ran the superclass's and the
+  daemon never matched AppleBiometricServices (`abs_clients=0`, no errors) -> lists rebuilt as pointer lists.
+- Found by decoding biometrickitd's unified log: `oslog-pull.sh` with the dsc + binary uuidtext files gives the
+  format strings (loadCatacomb / restoreAndSyncTemplates -> 262 while no service was open).
+- ti1 after the fix: biometrickitd opens AppleBiometricServices, catacomb loaded (NoCatacomb forwarded to the TA,
+  empty DB), GetCatacombId / GetIdentitiesList forwarded, ResetSensor -> TA sensor init ok. BiometricKit reports
+  isTouchIDCapable 1, identities 0. GetSensorInfo (53) unsupported, as on redfin. Next: enrol in Settings.
+
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
   kernel QRTR stack a LOC client on port 0x30: Register Events (position, satellites, NMEA, time request, engine and

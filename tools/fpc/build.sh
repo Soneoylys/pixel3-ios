@@ -14,5 +14,11 @@ xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -O2 -Wall -Wextra 
 	sweetfpcd.c fpcd_hold.c ../qsee/qsee_lib.c ../qsee/qsee_gk.c ../qsee/qsee_wl.c ../qsee/pmem.c \
 	-framework IOKit -framework CoreFoundation
 xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -O2 -Wall -o out/fpcd_start fpcd_start.c
-codesign -s - -f out/sweetfpcd out/fpcd_start
-ls -la out/sweetfpcd out/fpcd_start
+xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -O2 -fobjc-arc -Wall -Wno-arc-performSelector-leaks \
+	-framework Foundation -o out/bkctl bkctl.m
+xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -O2 -fobjc-arc -Wall -framework Foundation \
+	-o out/objccheck objccheck.m
+for t in dltest bgrun; do xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=16.0 -O2 -Wall -o out/$t $t.c; done
+codesign -s - -f out/sweetfpcd out/fpcd_start out/objccheck out/dltest out/bgrun
+codesign -s - -f --entitlements bkctl.ent out/bkctl
+ls -la out/sweetfpcd out/fpcd_start out/bkctl out/objccheck out/dltest out/bgrun

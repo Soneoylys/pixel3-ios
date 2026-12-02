@@ -120,7 +120,9 @@ Updated as work lands. The detail is in the [engineering log](https://github.com
 - Done: the stock fingerprint TrustZone app loads and its sensor-init runs 50/50 times (fpc35). The hangs
   were XPU violations from cached aliases of the buffers handed to TrustZone; they are write-combined now (0292).
 - Done: a real finger enrols in the TrustZone app (authorised by a gatekeeper token) and is matched (fpc38).
-- Next: the iOS side (biometrickitd on the TA).
+- Done: biometrickitd runs on the iPhone 8's relinked libBKDM1, opens the SweetMesa AppleBiometricServices and
+  reaches the TA through sweetfpcd: catacomb loads, sensor resets, BiometricKit reports Touch ID capable (ti1).
+- Next: enrol in Settings, then unlock from the lock screen.
 
 **In progress: camera into iOS**
 - Done: capture servers on, the plug-in loads in mediaserverd, Core Image's Metal kernels compile (am-0006),
