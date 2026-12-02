@@ -198,6 +198,15 @@ jobs:
             $NF == "_native_prelink_security_init_version" { early = 1; print }
             END { exit !(sparse && early) }
           '
+          LC_ALL=C strings -a "$kernel" | awk '
+            $0 == "bluegnss" { opt_in = 1 }
+            /^BLUELINE GNSS: DMS operating mode / { dms = 1 }
+            /^BLUELINE WIFI: modemsmem: item 134 at / { smem = 1 }
+            END {
+              if (!(opt_in && dms && smem)) exit 1
+              print "Verified GNSS and modem diagnostics in the compiled kernel"
+            }
+          '
           shasum -a 256 "$kernel"
       - uses: actions/upload-artifact@v4
         with:

@@ -1640,6 +1640,35 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   then segment 840's ack reported failure. The controller holds CTS past 100 ms during the unacked segments; the
   timed-out write was cancelled mid-packet. 0264: /dev/bluebt writes wait up to 2 s. mem60: no TX timeout.
 
+**GNSS over QMI LOC (gps1-2, 0266).**
+- The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
+  kernel QRTR stack a LOC client on port 0x30: Register Events (position, satellites, NMEA, time request, engine and
+  session state), Set Operation Mode standalone, Start (session 1, periodic, 1 s). Ids and TLVs from libqmi's
+  qmi-service-loc.json. Logs carry status, counts and uncertainty, never a position.
+- gps1: all three requests answered with success; session started, the engine asked for time, engine off, then on.
+  No further indications within the minute the boot ran.
+- 0266 answers the time request with Inject UTC Time (kernel clock, 5 s uncertainty). gps2 (6 min): time injected
+  (status 0); after ~4 min one position report with status 3 (timeout), 0 satellites used, then the session restarted.
+  No NMEA or satellite-info indications at all. TIMEOUT, not PHONE_OFFLINE, so the engine ran but heard nothing.
+- Open: the phone sat indoors; the modem also boots OFFLINE (see cell8) and may keep the GNSS RF off. A test near a
+  window or outside separates the two.
+- The user confirmed the phone has a sky view, so the cause is on the modem side.
+- 0267: SMEM item 134 (SMEM_ID_VENDOR0, `struct modem_smem_info`) from socinfo before the MBA starts, as Google's
+  modemsmem.c and mainline's new `google,require-socinfo` (qcom_q6v5_mss) do; the Pixel 3-5a modem firmware reads the
+  platform from it. gps3: written (socinfo format 0.15, platform 5, subtype 0, version 2.40); GNSS unchanged.
+  `bluemodemsmem=0` skips it.
+- 0268: DMS operating mode logged. gps4: DEVICE_NOT_READY first, then mode 5 (shutting down), no offline reason.
+  Nothing on our side sets a mode (Android's RIL does). gps5: Set Operating Mode low power answered success, mode
+  stays 5; GNSS unchanged.
+- gps6: MCFG files served over TFTP in GNSS boots too (`phonetest.sh`: `bluegnss=1` adds `--modem-fs`). The mode
+  reached 1 (low power) after a second request, after the session had started; the session timed out as before.
+- 0268 final: the watcher asks DMS every 5 s until low power, repeats the request every 30 s, then stops and restarts
+  the LOC session. gps8: low power reached, session restarted (status 4 for the stopped one); the new session ran
+  for 9 min with no timeout and no NMEA or SV indications (in mode 5 sessions timed out at ~4 min).
+- gps9 (same kernel, 30 min boot): the same, for ~29 min after the restart: no timeout, no position, no NMEA,
+  no SV indications. The engine runs but tracks nothing. Open: RF path (RF card init in low power), engine
+  lock, NMEA/constellation config, assistance (XTRA).
+
 **Bluetooth on by default (mem61, 0265).**
 - 0265: `bluebt` defaults to 5 (/dev/bluebt, the bridge's kernel control and nodes, BT nubs); `bluebt=0` turns it off.
 - `tools/iosroot-tweaks.py` keeps bluetoothd, BlueTool, bluetoothuserd and the BTServer jobs (were in DENY), sets

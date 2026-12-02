@@ -762,6 +762,30 @@ def stage_wifi(tree):
          'if (request->req_len >= length && copyin')
     edit(tree, apple80211, 'error = give(request, result, sizeof(*result));',
          'error = give(request, result, length);')
+    wifi = 'bsd/dev/blueline_wifi.c'
+    apply(tree, board, '0241')
+    decl, new_server, dispatch = apply(tree, board, '0266', {wifi: (0, 1, 3)})[wifi]
+    # The GNSS client uses the existing QRTR transport. Place its hooks apart
+    # from the iOS 16 baseband and DIAG hooks, which SWEET does not stage here.
+    anchor = 'static void qrtr_rx(const uint8_t *d, uint32_t n);\n'
+    edit(tree, wifi, anchor, anchor + additions(decl))
+    anchor = '\t\tbreak;\n\tcase Q_DEL_SERVER:\n'
+    edit(tree, wifi, anchor, additions(new_server) + anchor)
+    anchor = '\t\treturn;\n\t}\n\tif (!qmi_parse(d, n, &m) || m.type != QMI_REQUEST) {'
+    edit(tree, wifi, anchor, additions(dispatch) + anchor)
+    dispatch, poll = apply(tree, board, '0268', {wifi: (5, 6)})[wifi]
+    # 0268 closes the LOC branch and borrows its original return for DMS.
+    edit(tree, wifi, anchor, additions(dispatch) + anchor)
+    anchor = '\t\tif (gl.up) {\n\t\t\tlink_poll();\n'
+    edit(tree, wifi, anchor, anchor + additions(poll))
+    # Only the DMS endpoint selected by the opt-in can change modem state.
+    edit(tree, wifi, '\t\tgnss_dms_data(d, n);\n',
+         '\t\tif (gn.dms_seen && h->src_node == gn.dms_node && h->src_port == gn.dms_port) {\n'
+         '\t\t\tgnss_dms_data(d, n);\n'
+         '\t\t}\n')
+    # The earlier WLAN patch already defines this QMI message type.
+    anchor = '#define LOC_STOP\t\t0x23u\n'
+    edit(tree, wifi, anchor + '#define QMI_INDICATION\t\t4\n', anchor)
 
 
 def stage_cpu_scaling(tree):
@@ -1058,6 +1082,13 @@ def stage(tree, sweet, hfs=None, target_header=None, prelink=None):
     stage_smp_fault_recovery(tree)
     stage_cpu_idle(tree)
     stage_speaker(tree)
+    # Modem metadata uses the shared SMEM mutex from the ADSP transport.
+    apply(tree, REPO / 'xnu' / 'patches', '0267')
+    # A pre-existing firmware item can be shorter than the requested record.
+    edit(tree, 'bsd/dev/blueline_wifi.c', '\t\treturn off;\n\t}\n'
+         '\tprintf("BLUELINE WIFI: about to take TCSR mutex 3',
+         '\t\treturn got >= size ? off : 0;\n\t}\n'
+         '\tprintf("BLUELINE WIFI: about to take TCSR mutex 3')
     stage_haptics(tree)
     stage_springboard_phone_profile(tree)
     if prelink:
