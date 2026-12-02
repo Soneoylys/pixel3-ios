@@ -12,10 +12,10 @@ on:
         description: RELEASE / DEVELOPMENT / DEBUG
         default: DEVELOPMENT
   push:
-    branches: [master, compare/ios16-upstream]
-    paths:
-      - "xnu/**"
-      - ".github/workflows/xnu.yml"
+    branches: [compare/ios16-upstream]
+
+permissions:
+  contents: read
 
 concurrency:
   group: xnu-${{ github.ref }}
@@ -48,95 +48,457 @@ env:
 
 jobs:
   build:
+    name: Build the upstream Darwin 22 kernel
     runs-on: macos-15-intel
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
-
-      - name: Fetch build script and patches
+        with:
+          persist-credentials: false
+      - name: Build with the Apple-signed Xcode 15.4 toolchain
         run: |
-          git init -q dxb
-          git -C dxb fetch -q --depth 1 "$DXB_REPO" "$DXB_SHA"
-          git -C dxb checkout -q FETCH_HEAD
-          git init -q sweet
-          git -C sweet fetch -q --depth 1 "$SWEET_REPO" "$SWEET_SHA"
-          git -C sweet checkout -q FETCH_HEAD
-          : > patch-list.txt
-          for f in sweet/xnu/patches/*; do
-            n=$(basename "$f"); num=${n%%-*}
-            if [ "$num" \> "$SWEET_LAST" ] && ! echo " $SWEET_EXTRA " | grep -q " $num "; then continue; fi
-            cp "$f" dxb/patches/
-            case $n in *.patch) echo "$n" >> patch-list.txt ;; esac
+          set -euo pipefail
+          arch=$(uname -m)
+          echo "Host architecture: $arch"
+          sw_vers
+          df -h "$RUNNER_TEMP" "$GITHUB_WORKSPACE"
+
+          stage=$(mktemp -d "$RUNNER_TEMP/xcode15.XXXXXX")
+          image=cirruslabs/macos-sonoma-xcode
+          digest=sha256:1bd3978c8d73206d0b21a7cd6a941e11e37a005309dd1131524d712cb6acaf8d
+          export TART_HOME="$RUNNER_TEMP/tart"
+          disk="$TART_HOME/cache/OCIs/ghcr.io/$image/$digest/disk.img"
+
+          if [[ ! -f "$disk" ]]; then
+            # Query the public manifest without fetching any disk blobs.
+            bearer=$(curl -fsSL \
+              "https://ghcr.io/token?service=ghcr.io&scope=repository:$image:pull" |
+              jq -er '.token')
+            manifest="$stage/manifest.json"
+            curl -fsSL -H "Authorization: Bearer $bearer" \
+              -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+              -o "$manifest" "https://ghcr.io/v2/$image/manifests/$digest"
+            unset bearer
+            printf '%s  %s\n' "${digest#sha256:}" "$manifest" | shasum -a 256 -c -
+
+            # Count every chunk at full size except proven all-zero 512 MiB chunks.
+            zero="sha256:$(head -c 536870912 /dev/zero | shasum -a 256 | awk '{print $1}')"
+            bound=$(jq -er --arg zero "$zero" '
+              [.layers[]
+               | select(.mediaType == "application/vnd.cirruslabs.tart.disk.v2")
+               | select(.annotations["org.cirruslabs.tart.uncompressed-content-digest"] != $zero)
+               | .annotations["org.cirruslabs.tart.uncompressed-size"] | tonumber]
+              | add' "$manifest")
+            free=$(df -Pk "$stage" | awk 'NR == 2 { print $4 * 1024 }' OFMT='%.0f')
+            echo "Available bytes: $free. Disk data upper bound: $bound."
+
+            curl -fsSL --retry 3 -o "$stage/tart.tar.gz" \
+              https://github.com/openai/tart/releases/download/2.42.0/tart.tar.gz
+            printf '%s  %s\n' \
+              a95dda214b5f676298430d665a8174992e6b300dd20c653385b60481ae819ddf \
+              "$stage/tart.tar.gz" | shasum -a 256 -c -
+            tar -xzf "$stage/tart.tar.gz" -C "$stage"
+            codesign --verify --strict "$stage/tart.app"
+            tart="$stage/tart.app/Contents/MacOS/tart"
+            "$tart" --version
+            TART_NO_AUTO_PRUNE=1 "$tart" pull "ghcr.io/$image@$digest"
+          fi
+
+          [[ -f "$disk" ]]
+          stat -f 'Logical bytes: %z' "$disk"
+          du -h "$disk"
+          df -h "$RUNNER_TEMP"
+
+          brew install bash gum
+          for dep in jq cmake ninja; do
+            command -v "$dep" >/dev/null || brew install "$dep"
           done
-          for f in xnu/patches/*.sh; do cp "$f" dxb/patches/; done
-          for f in xnu/patches/0[1-8]*.patch; do
-            cp "$f" dxb/patches/
-            basename "$f" >> patch-list.txt
+          if ! command -v xcodes >/dev/null; then
+            printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
+            sudo chmod +x /usr/local/bin/xcodes
+          fi
+
+          mkdir "$stage/data"
+          hdiutil attach -readonly -nomount \
+            -imagekey diskimage-class=CRawDiskImage "$disk" > "$stage/attached.txt"
+          whole=$(awk '$1 ~ /^\/dev\/disk[0-9]+$/ {print $1; exit}' "$stage/attached.txt")
+          [[ -n "$whole" ]]
+          trap 'hdiutil detach "$whole" || true' EXIT
+
+          diskutil apfs list -plist > "$stage/apfs.plist"
+          data=$(plutil -convert json -o - "$stage/apfs.plist" |
+            jq -er --arg disk "${whole#/dev/}" '
+              [.Containers[]
+               | select(any(.PhysicalStores[]?; .DeviceIdentifier | test("^" + $disk + "s[0-9]+$")))
+               | .Volumes[]
+               | select((.Roles // []) | index("Data"))
+               | .DeviceIdentifier]
+              | if length == 1 then .[0] else error("Expected one guest Data volume") end')
+          sudo -n diskutil mount readOnly nobrowse -mountPoint "$stage/data" "$data"
+
+          app=
+          for candidate in "$stage/data"/Applications/Xcode*.app; do
+            if [[ -f $candidate/Contents/Info.plist ]] &&
+               [[ $(plutil -extract CFBundleShortVersionString raw "$candidate/Contents/Info.plist") == 15.4 ]]; then
+              app=$candidate
+              break
+            fi
           done
-          git init -q sailfish
-          git -C sailfish fetch -q --depth 1 "$SAILFISH_REPO" "$SAILFISH_SHA"
-          git -C sailfish checkout -q FETCH_HEAD
-          i=900  # after our patches (0100-0899)
-          for n in $SAILFISH_PATCHES; do
-            f=$(ls sailfish/xnu/patches/$n-*.patch)
-            dst="0${i}-sf-$(basename "$f")"
-            cp "$f" "dxb/patches/$dst"
-            echo "$dst" >> patch-list.txt
-            i=$((i + 1))
+          test -n "$app"
+          codesign --verify --strict -R='anchor apple and identifier "com.apple.dt.Xcode"' "$app"
+          export DEVELOPER_DIR="$app/Contents/Developer"
+          if ! /usr/bin/xcodebuild -checkFirstLaunchStatus; then
+            sudo -n env DEVELOPER_DIR="$DEVELOPER_DIR" /usr/bin/xcodebuild -runFirstLaunch
+          fi
+          version=$(/usr/bin/xcodebuild -version)
+          printf '%s\n' "$version"
+          [[ "$version" == $'Xcode 15.4\nBuild version 15F31d' ]]
+
+          for tool in clang iig; do
+            path=$(/usr/bin/xcrun --sdk macosx --find "$tool")
+            printf '%s: %s\n' "$tool" "$path"
+            [[ "$path" == "$DEVELOPER_DIR/"* ]]
+            lipo "$path" -verify_arch "$arch"
           done
-          for f in xnu/patches/099[0-9]-*.patch; do  # ours on top of sailfish's code
-            [ -e "$f" ] || continue
-            cp "$f" dxb/patches/
-            basename "$f" >> patch-list.txt
-          done
-          # libfirehose_kernel is built arm64e-only; the SWEET kernel is plain arm64
-          sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="x86_64 arm64e arm64" VALID_ARCHS="x86_64 arm64e arm64"/' dxb/build.sh
-          grep -c 'VALID_ARCHS="x86_64 arm64e arm64"' dxb/build.sh
-          ls dxb/patches
-          cat patch-list.txt
+          /usr/bin/xcrun --sdk macosx --show-sdk-path
 
-      - name: Deps
-        run: |
-          brew install jq gum bash cmake ninja
-          # build.sh only checks that xcodes exists (Xcode is preinstalled)
-          printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
-          sudo chmod +x /usr/local/bin/xcodes
-          XC=/Applications/Xcode_16.4.app
-          test -d "$XC/Contents/Developer"
-          echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
-          sudo xcode-select -s "$XC"
-          xcodebuild -version
-
-      - name: Build
-        working-directory: dxb
-        run: bash build.sh 2>&1 | tee ../build.log; exit "${PIPESTATUS[0]}"
-
-      - name: Check that every patch was applied
-        run: |
-          # build.sh skips a patch that does not apply, with only a warning
-          missing=0
-          while read -r p; do
-            grep -q "Applying patch: .*/$p" build.log || { echo "NOT APPLIED: $p"; missing=1; }
-          done < patch-list.txt
-          exit $missing
-
-      - name: Collect
-        if: always()
-        run: |
-          mkdir -p out
-          cp -R dxb/fakeroot/System/Library/Kernels/. out/ 2>/dev/null || true
-          cp patch-list.txt out/
-          (cd out && shasum -a 256 kernel.* > SHA256SUMS) || true
-          ls -la out
-
+          "$(brew --prefix)/bin/bash" tools/build-xnu.sh "$RUNNER_TEMP/ios16-kbuild"
       - uses: actions/upload-artifact@v4
         with:
           name: xnu-kernel
-          path: out/
-          if-no-files-found: warn
-
+          path: ${{ runner.temp }}/ios16-kbuild/out/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: xnu-build-log
-          path: build.log
+          path: ${{ runner.temp }}/ios16-kbuild/build.log
+          if-no-files-found: ignore
+
+  root:
+    name: Assemble original iOS 16.7.16 userdata
+    runs-on: macos-15-intel
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    env:
+      IPSW_URL: "https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77006/1158E502-D76D-4226-AA06-ED5E30CD1111/iPhone10,3,iPhone10,6_16.7.16_20H392_Restore.ipsw"
+      IPSW_SHA256: "ece1194f7e233e9109c5790a8d23a4564a10a254e15ec5b09978a343265568fb"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Fetch and verify the pinned 20H392 IPSW
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/ios16-root"
+          mkdir -p "$work/out"
+          ipsw="$work/iPhone10,3_16.7.16_20H392_Restore.ipsw"
+
+          curl --fail --location --retry 4 --retry-delay 5 --output "$ipsw" "$IPSW_URL"
+          got=$(shasum -a 256 "$ipsw" | awk '{print $1}')
+          if [ "$got" != "$IPSW_SHA256" ]; then
+            echo "IPSW sha256 $got, expected $IPSW_SHA256" >&2
+            exit 1
+          fi
+
+          (
+            cd "$work"
+            unzip -o -q "$ipsw" BuildManifest.plist \
+              087-86698-044.dmg 087-86593-047.dmg 087-86715-047.dmg \
+              Firmware/all_flash/DeviceTree.d22ap.im4p
+          )
+          rm "$ipsw"
+          for f in BuildManifest.plist 087-86698-044.dmg 087-86593-047.dmg \
+                   087-86715-047.dmg Firmware/all_flash/DeviceTree.d22ap.im4p; do
+            test -f "$work/$f"
+          done
+
+          python3 - "$work/BuildManifest.plist" <<'PY'
+          import plistlib, sys
+
+          with open(sys.argv[1], "rb") as f:
+              m = plistlib.load(f)
+
+          for key, want in (("ProductVersion", "16.7.16"), ("ProductBuildVersion", "20H392")):
+              got = m.get(key)
+              if got != want:
+                  raise SystemExit("%s=%r, expected %r" % (key, got, want))
+
+          matches = []
+          for ident in m.get("BuildIdentities", []):
+              info = ident.get("Info", {})
+              if (info.get("DeviceClass", "").lower() == "d22ap"
+                      and info.get("RestoreBehavior") == "Erase"):
+                  matches.append(ident)
+          if len(matches) != 1:
+              raise SystemExit("expected one iPhone10,3/D22AP erase identity, got %d" % len(matches))
+
+          ident = matches[0]
+          if ident.get("Info", {}).get("BuildNumber") != "20H392":
+              raise SystemExit("D22AP erase identity is not 20H392")
+
+          paths = {
+              "OS": "087-86698-044.dmg",
+              "Cryptex1,SystemOS": "087-86593-047.dmg",
+              "Cryptex1,AppOS": "087-86715-047.dmg",
+              "DeviceTree": "Firmware/all_flash/DeviceTree.d22ap.im4p",
+          }
+          for key, want in paths.items():
+              try:
+                  got = ident["Manifest"][key]["Info"]["Path"]
+              except KeyError as e:
+                  raise SystemExit("manifest has no %s (%s)" % (key, e))
+              if got != want:
+                  raise SystemExit("%s path=%r, expected %r" % (key, got, want))
+
+          print("manifest: 16.7.16/20H392 iPhone10,3 D22AP erase identity; OS/SystemOS/AppOS/DeviceTree paths exact")
+          PY
+
+      - name: Assemble the original 20H392 root
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/ios16-root"
+          raw="$work/ios16-userdata.raw"
+
+          sudo tools/mkiosroot.sh \
+            "$work/087-86698-044.dmg" \
+            "$work/087-86593-047.dmg" \
+            "$work/087-86715-047.dmg" \
+            "$raw" 16g
+
+          test -s "$raw"
+          shasum -a 256 "$raw" | tee "$work/root.sha256"
+          ls -lh "$raw"
+
+      - name: Verify assembled root before packing
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/ios16-root"
+          raw="$work/ios16-userdata.raw"
+          mnt="$work/root-mnt"
+          mkdir -p "$mnt"
+
+          dev=$(hdiutil attach -readonly -nobrowse -owners on \
+            -imagekey diskimage-class=CRawDiskImage -mountpoint "$mnt" "$raw" |
+            awk 'NR==1{print $1}')
+          cleanup() { hdiutil detach -quiet "$dev" 2>/dev/null || true; }
+          trap cleanup EXIT
+
+          sv="$mnt/System/Library/CoreServices/SystemVersion.plist"
+          test -f "$sv"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :ProductVersion' "$sv")" = "16.7.16"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :ProductBuildVersion' "$sv")" = "20H392"
+          test -d "$mnt/private/preboot/Cryptexes/OS"
+          test -d "$mnt/private/preboot/Cryptexes/App"
+          test -n "$(ls -A "$mnt/private/preboot/Cryptexes/OS")"
+          test -n "$(ls -A "$mnt/private/preboot/Cryptexes/App")"
+          test -x "$mnt/sbin/launchd"
+          test -x "$mnt/System/Library/CoreServices/SpringBoard.app/SpringBoard"
+          dsc=System/Library/Caches/com.apple.dyld
+          test "$mnt/$dsc/dyld_shared_cache_arm64" -ef "$mnt/private/preboot/Cryptexes/OS/$dsc/dyld_shared_cache_arm64"
+
+          cp "$work/Firmware/all_flash/DeviceTree.d22ap.im4p" "$work/out/DeviceTree.d22ap.im4p"
+          echo "assembled root: 16.7.16/20H392, OS and App cryptexes present"
+
+      - name: Pack and verify userdata.img
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/ios16-root"
+          raw="$work/ios16-userdata.raw"
+          out="$work/out"
+          expected=$(awk 'NR==1{print $1}' "$work/root.sha256")
+
+          python3 tools/img2simg.py "$raw" "$out/userdata.img" --block 4096
+
+          python3 - "$raw" "$out/userdata.img" "$expected" <<'PY'
+          import hashlib, os, struct, sys
+
+          raw, sparse, want = sys.argv[1:4]
+          BS = 4096
+
+          with open(sparse, "rb") as f:
+              hdr = f.read(28)
+              if len(hdr) != 28:
+                  raise SystemExit("short sparse header")
+              magic, major, minor, hsz, csz, bs, total, chunks, checksum = struct.unpack("<IHHHHIIII", hdr)
+              if (magic, major, hsz, csz, bs) != (0xED26FF3A, 1, 28, 12, BS):
+                  raise SystemExit("bad sparse header")
+              if os.path.getsize(raw) != total * bs:
+                  raise SystemExit("raw size != sparse block count")
+
+              h = hashlib.sha256()
+              zero = b"\0" * (1 << 20)
+              done = 0
+              for i in range(chunks):
+                  c = f.read(12)
+                  if len(c) != 12:
+                      raise SystemExit("short chunk %d" % i)
+                  typ, _, n, size = struct.unpack("<HHII", c)
+                  if n == 0:
+                      raise SystemExit("zero-block chunk %d" % i)
+                  if typ == 0xCAC1:       # RAW
+                      if size != 12 + n * bs:
+                          raise SystemExit("bad RAW chunk")
+                      left = n * bs
+                      while left:
+                          b = f.read(min(left, 1 << 20))
+                          if not b:
+                              raise SystemExit("truncated RAW chunk")
+                          h.update(b)
+                          left -= len(b)
+                  elif typ == 0xCAC2:     # FILL 0
+                      if size != 16 or f.read(4) != b"\0\0\0\0":
+                          raise SystemExit("bad FILL chunk")
+                      left = n * bs
+                      while left:
+                          k = min(left, len(zero))
+                          h.update(zero[:k])
+                          left -= k
+                  else:
+                      raise SystemExit("unexpected chunk type %#x (DONT_CARE forbidden)" % typ)
+                  done += n
+
+              if done != total:
+                  raise SystemExit("chunks cover %d of %d blocks" % (done, total))
+              if f.read(1):
+                  raise SystemExit("trailing bytes in sparse image")
+
+          got = h.hexdigest()
+          if got != want:
+              raise SystemExit("expanded sha256 %s != raw %s" % (got, want))
+          print("userdata.img: %d blocks, %d chunks, expanded sha256 %s" % (total, chunks, got))
+          PY
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: "${{ runner.temp }}/ios16-root/out/userdata.img"
+          archive: false
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pixel3-ios16-dt
+          path: "${{ runner.temp }}/ios16-root/out/DeviceTree.d22ap.im4p"
+          if-no-files-found: error
+
+  boot:
+    name: Pack the original iOS 16 boot image
+    runs-on: macos-15-intel
+    needs: [build, root]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      UNIXNU_REPO: "https://github.com/Soneoylys/UniXNU-blueline"
+      UNIXNU_SHA: "d4951ff90c00ad37cc6ba92c92354259f47360c1"
+      STOCK_BOOT_SHA256: "5c1ce19e814e2f198baa877a7351306079272fe67e13404e31f3bab213bb506e"
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      BOOT_ARGS: "debug=0xc serial=3 cpus=8 keepsyms=1 rd=ufsroot0 ignition_level=1 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 launchd_unsecure_cache=1 blueui=0 bluesnd=0 bluebt=0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: xnu-kernel
+          path: "${{ runner.temp }}/ios16-boot/xnu"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: pixel3-ios16-dt
+          path: "${{ runner.temp }}/ios16-boot/dt"
+
+      - name: Verify kernel and D22AP inputs
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/ios16-boot"
+          config=$(printf '%s' "$KERNEL_CONFIG" | tr '[:upper:]' '[:lower:]')
+          kernel="$work/xnu/kernel.$config.sweet"
+          dt=$(find "$work/dt" -type f -name DeviceTree.d22ap.im4p -print -quit)
+          test -s "$kernel"
+          test -s "$dt"
+          echo "kernel sha256 $(shasum -a 256 "$kernel" | awk '{print $1}')"
+          echo "device tree sha256 $(shasum -a 256 "$dt" | awk '{print $1}')"
+
+      - name: Fetch pinned factory boot reference
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/ios16-boot"
+          mkdir -p "$work"
+
+          git init -q "$work/unixnu"
+          git -C "$work/unixnu" fetch -q --depth 1 "$UNIXNU_REPO" "$UNIXNU_SHA"
+          git -C "$work/unixnu" checkout -q FETCH_HEAD
+
+          cd "$work"
+          python3 "$work/unixnu/scripts/fetch-blueline-factory.py" \
+            --out "$work/factory" "image-*.zip/boot.img"
+
+          stock="$work/factory/boot.img"
+          test -s "$stock"
+          got=$(shasum -a 256 "$stock" | awk '{print $1}')
+          if [ "$got" != "$STOCK_BOOT_SHA256" ]; then
+            echo "stock boot sha256 $got, expected $STOCK_BOOT_SHA256" >&2
+            exit 1
+          fi
+          echo "stock boot sha256 $got"
+
+      - name: Package boot.img
+        run: |
+          set -euo pipefail
+          brew install lld
+          export PATH="$(brew --prefix llvm@18)/bin:$(brew --prefix lld)/bin:$PATH"
+          work="$RUNNER_TEMP/ios16-boot"
+          out="$work/out"
+          mkdir -p "$out"
+
+          config=$(printf '%s' "$KERNEL_CONFIG" | tr '[:upper:]' '[:lower:]')
+          kernel="$work/xnu/kernel.$config.sweet"
+          dt=$(find "$work/dt" -type f -name DeviceTree.d22ap.im4p -print -quit)
+          stock="$work/factory/boot.img"
+          test -s "$kernel"
+          test -s "$dt"
+          test -s "$stock"
+
+          test "$(lipo -archs "$kernel")" = arm64
+          python3 tools/mkadt.py --ufs --cpus 8 --iphone "$dt" "$out/adt"
+          python3 tools/mkpayload.py "$kernel" "$out/adt" "$out/payload.bin" --cmdline "$BOOT_ARGS"
+
+          bash p2-shim/build.sh "$out/payload.bin" "$stock"
+          cp p2-shim/out/shim.img "$out/boot.img"
+          test -s "$out/boot.img"
+
+          python3 - "$out/boot.img" "$stock" <<'PY'
+          import os, struct, sys
+
+          img, stock = sys.argv[1:3]
+
+          def header(path):
+              with open(path, "rb") as f:
+                  b = f.read(64)
+              if b[:8] != b"ANDROID!":
+                  raise SystemExit("%s: not an Android boot image" % path)
+              ks, ka, rs, ra, ss, sa, ta, page = struct.unpack_from("<8I", b, 8)
+              return ks, rs, ss, page
+
+          def pages(n, page):
+              return (n + page - 1) // page
+
+          ks, rs, ss, page = header(img)
+          _, _, _, stock_page = header(stock)
+          if page != stock_page:
+              raise SystemExit("boot page size %d != stock %d" % (page, stock_page))
+          need = page * (1 + pages(ks, page) + pages(rs, page) + pages(ss, page))
+          if ks == 0 or os.path.getsize(img) < need:
+              raise SystemExit("boot image too short or empty kernel")
+          print("boot.img: Android header, page %d, kernel %d bytes" % (page, ks))
+          PY
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: "${{ runner.temp }}/ios16-boot/out/boot.img"
+          archive: false
+          if-no-files-found: error
