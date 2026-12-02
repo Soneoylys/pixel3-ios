@@ -1,0 +1,39 @@
+0278: /dev/pmem: no bulk cache flush around SMCs.
+
+fpc8 (0277): the gatekeeper VERIFY panic is an SError (ESR 0xbe000011) taken in FlushPoC_DcacheRegion, i.e.
+pm_smc's flush of every allocation after the call. ios-redfin's pmem has no such flush; pread/pwrite already clean
+and invalidate the bytes they access, as Linux qseecom maintains only the buffers it uses.
+
+--- a/bsd/dev/blueline_pmem.c
++++ b/bsd/dev/blueline_pmem.c
+@@ -239,12 +239,12 @@
+ 	if (fn >> 24 == 0x70 || fn >> 24 == 0x72) {	/* app / app-manager calls: the CE may be used */
+ 		pm_ce_vote();
+ 	}
+-	/* every allocation to the point of coherency: TZ reads them by PA */
+-	for (int i = 0; i < PMEM_LIST_MAX; i++) {
+-		if (pm_alloc[i].va) {
+-			flush_dcache(pm_alloc[i].va, (unsigned)pm_alloc[i].size, FALSE);
+-		}
+-	}
++	/*
++	 * 0278: no cache maintenance here. pwrite/pread already clean and invalidate the bytes they touch (Linux
++	 * qseecom likewise maintains only the buffers it uses). A flush of every allocation after a gatekeeper VERIFY
++	 * took an SError in FlushPoC_DcacheRegion (fpc8): TZ holds some buffers (listener shared buffers) while an
++	 * app waits on a listener, and HLOS must not touch them then.
++	 */
+ 	memcpy(x, s->x, sizeof(x));
+ 	_disable_preemption();
+ 	for (;;) {
+@@ -259,11 +259,6 @@
+ 		resumes++;
+ 	}
+ 	_enable_preemption();
+-	for (int i = 0; i < PMEM_LIST_MAX; i++) {
+-		if (pm_alloc[i].va) {
+-			flush_dcache(pm_alloc[i].va, (unsigned)pm_alloc[i].size, FALSE);
+-		}
+-	}
+ 	memcpy(s->x, x, 4 * sizeof(uint64_t));
+ 	printf("BLUE PMEM: smc %#llx -> %#llx %#llx %#llx %#llx%s\n", fn, x[0], x[1], x[2], x[3],
+ 	    resumes ? " (resumed)" : "");

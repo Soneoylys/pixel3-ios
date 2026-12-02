@@ -1,0 +1,378 @@
+0273: bluepmem=1: /dev/pmem for a userland QSEE (TrustZone app) client, the first step to Touch ID on the
+rear FPC sensor. ioctl ABI of ios-redfin's /dev/pmem (DenialOfGravity/ios-redfin, MIT; ios-flame 0094) so
+its qseeprobe / sweetfpcd build unchanged: ALLOC, ALLOC32, FREE, SMC, LIST, pread/pwrite at physical
+addresses. Narrower: physical access only inside its own allocations, SMC only for the QSEE app-manager,
+listener, send-data, shm-bridge, feature-version and services-image (cmnlib64) ids (no RPMB, keystore), no RPMh.
+Logs "BLUE PMEM:". Off by default.
+
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -113,6 +113,7 @@
+ bsd/dev/blueline_cpufreq.c		standard
+ bsd/dev/blueline_bw.c		standard
+ bsd/dev/blueline_scm.c			standard
++bsd/dev/blueline_pmem.c			standard
+ bsd/dev/blueline_wdt.c			standard
+ bsd/dev/blueline_wifi.c			standard
+ bsd/dev/redwood_sta.c		standard
+--- /dev/null
++++ b/bsd/dev/blueline_pmem.c
+@@ -0,0 +1,344 @@
++/*
++ * Pixel 3 (blueline): /dev/pmem for the QSEE (TrustZone app) client, off unless
++ * bluepmem=1 (patch 0273). The ioctl numbers and structs are ios-redfin's
++ * (DenialOfGravity/ios-redfin, MIT: bsd/dev/sweet_pmem.c from ios-flame 0094,
++ * userland phone/video/pmem.h), so its qseeprobe / sweetfpcd build unchanged.
++ * Narrower than redfin's:
++ *   - pread/pwrite (offset = physical address) only inside buffers this node
++ *     allocated: no MMIO, no carve-outs, no other RAM.
++ *   - PMEM_SMC only for the QSEE calls in pm_smc_ok() (the same list as
++ *     redfin's userland qsee_wl.c): app lookup/start/shutdown, send data,
++ *     listener register/deregister/response, continue-blocked, shm bridge
++ *     create/delete, feature version, and the services-image load (cmnlib64,
++ *     which Linux's qseecom loads on SDM845 before the first 64-bit app).
++ *     Everything else is EPERM (no RPMB, keystore, PAS, memory protection
++ *     beyond the bridge).
++ *   - no RPMh votes.
++ *
++ *   ioctl PMEM_ALLOC   {size, align} -> {pa}: zeroed, physically contiguous
++ *   ioctl PMEM_ALLOC32 the same, below 4 GB
++ *   ioctl PMEM_FREE    {pa}
++ *   ioctl PMEM_SMC     x0..x7 in, x0..x3 out (INTERRUPTED resumed as Linux
++ *                      __scm_smc_do_quirk, x6 handed back)
++ *   ioctl PMEM_LIST    allocation table
++ * Root only (0600). Buffers are cleaned+invalidated to the point of coherency
++ * around every access and after allocation (TZ is not coherent with our cache
++ * attributes here).
++ */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/conf.h>
++#include <sys/errno.h>
++#include <sys/ioccom.h>
++#include <sys/proc.h>
++#include <sys/uio.h>
++#include <miscfs/devfs/devfs.h>
++#include <kern/locks.h>
++#include <machine/machine_routines.h>
++#include <arm/caches_internal.h>
++#include <vm/pmap.h>
++#include <vm/vm_kern.h>
++#include <pexpert/pexpert.h>
++#include <libkern/libkern.h>
++
++extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
++extern void _disable_preemption(void);
++extern void _enable_preemption(void);
++void blueline_pmem_init(void);
++
++struct pmem_alloc {
++	uint64_t size;
++	uint64_t align;
++	uint64_t pa;
++};
++struct pmem_smc {
++	uint64_t x[8];
++};
++#define PMEM_LIST_MAX   64
++struct pmem_list {
++	uint32_t count;
++	uint32_t pad;
++	struct {
++		uint64_t pa, size;
++	} ent[PMEM_LIST_MAX];
++};
++#define PMEM_ALLOC      _IOWR('P', 1, struct pmem_alloc)
++#define PMEM_FREE       _IOW('P', 2, uint64_t)
++#define PMEM_SMC        _IOWR('P', 3, struct pmem_smc)
++#define PMEM_LIST       _IOR('P', 4, struct pmem_list)
++#define PMEM_ALLOC32    _IOWR('P', 6, struct pmem_alloc)
++
++static struct {
++	vm_offset_t va;
++	uint64_t pa, size;
++} pm_alloc[PMEM_LIST_MAX];
++
++static LCK_GRP_DECLARE(blueline_pmem_grp, "blueline_pmem");
++static LCK_MTX_DECLARE(blueline_pmem_lock, &blueline_pmem_grp);
++
++/* the allocation holding [pa, pa + n), or -1 */
++static int
++pm_find(uint64_t pa, uint64_t n)
++{
++	for (int i = 0; i < PMEM_LIST_MAX; i++) {
++		if (pm_alloc[i].va && pa >= pm_alloc[i].pa && n <= pm_alloc[i].size &&
++		    pa - pm_alloc[i].pa <= pm_alloc[i].size - n) {
++			return i;
++		}
++	}
++	return -1;
++}
++
++static int
++pm_rw(struct uio *uio)
++{
++	int err = 0;
++	lck_mtx_lock(&blueline_pmem_lock);
++	while (!err && uio_resid(uio) > 0) {
++		uint64_t pa = (uint64_t)uio_offset(uio);
++		uint64_t off = pa & PAGE_MASK;
++		unsigned n = (unsigned)MIN((user_ssize_t)(PAGE_SIZE - off), uio_resid(uio));
++		int i = pm_find(pa, n);
++		if (i < 0) {
++			err = EPERM;
++			break;
++		}
++		caddr_t va = (caddr_t)(pm_alloc[i].va + (pa - pm_alloc[i].pa));
++		flush_dcache((vm_offset_t)va, n, FALSE);
++		err = uiomove(va, (int)n, uio);
++		flush_dcache((vm_offset_t)va, n, FALSE);
++	}
++	lck_mtx_unlock(&blueline_pmem_lock);
++	return err;
++}
++
++static int
++pm_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
++{
++	return pm_rw(uio);
++}
++
++static int
++pm_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
++{
++	return pm_rw(uio);
++}
++
++static int
++pm_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
++{
++	return 0;
++}
++
++static int
++pm_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
++{
++	return 0;
++}
++
++/* x0 values allowed (SMC64 QSEE ids, qseecomi.h; redfin qsee_wl.h) */
++static bool
++pm_smc_ok(uint64_t x0)
++{
++	switch (x0) {
++	case 0x42000603:	/* TZ_INFO_GET_FEATURE_VERSION */
++	case 0x42000c1e:	/* TZ_SHM_BRIDGE_CREATE */
++	case 0x42000c1d:	/* TZ_SHM_BRIDGE_DELETE */
++	case 0x72000101:	/* TZ_OS_APP_START */
++	case 0x72000102:	/* TZ_OS_APP_SHUTDOWN */
++	case 0x72000103:	/* TZ_OS_APP_LOOKUP */
++	case 0x72000107:	/* TZ_OS_LOAD_SERVICES_IMAGE (cmnlib64: SDM845 HLOS loads it) */
++	case 0x72000201:	/* TZ_OS_REGISTER_LISTENER */
++	case 0x72000202:	/* TZ_OS_DEREGISTER_LISTENER */
++	case 0x72000203:	/* TZ_OS_LISTENER_RESPONSE_HANDLER */
++	case 0x72000204:	/* TZ_OS_CONTINUE_BLOCKED_REQUEST */
++	case 0x72000205:	/* TZ_OS_LISTENER_RESPONSE_HANDLER_WITH_WHITELIST */
++	case 0x72000206:	/* TZ_OS_REGISTER_LISTENER_SMCINVOKE */
++	case 0x72000207:	/* TZ_OS_CONTINUE_BLOCKED_REQUEST_SMCINVOKE */
++	case 0x70000001:	/* TZ_APP_QSAPP_SEND_DATA */
++	case 0x70000006:	/* TZ_APP_QSAPP_SEND_DATA_WITH_WHITELIST */
++		return true;
++	default:
++		return false;
++	}
++}
++
++static void
++pm_smc_once(uint64_t x[8])
++{
++	register uint64_t x0 __asm__("x0") = x[0];
++	register uint64_t x1 __asm__("x1") = x[1];
++	register uint64_t x2 __asm__("x2") = x[2];
++	register uint64_t x3 __asm__("x3") = x[3];
++	register uint64_t x4 __asm__("x4") = x[4];
++	register uint64_t x5 __asm__("x5") = x[5];
++	register uint64_t x6 __asm__("x6") = x[6];
++	register uint64_t x7 __asm__("x7") = x[7];
++	__asm__ volatile ("smc #0"
++            : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5), "+r"(x6), "+r"(x7)
++            :
++            : "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
++	x[0] = x0;
++	x[1] = x1;
++	x[2] = x2;
++	x[3] = x3;
++	x[6] = x6;
++}
++
++static int
++pm_smc(struct pmem_smc *s)
++{
++	uint64_t x[8], fn = s->x[0];
++	unsigned resumes = 0;
++	if (!pm_smc_ok(fn)) {
++		printf("BLUE PMEM: smc %#llx refused (not a QSEE call)\n", fn);
++		return EPERM;
++	}
++	/* every allocation to the point of coherency: TZ reads them by PA */
++	for (int i = 0; i < PMEM_LIST_MAX; i++) {
++		if (pm_alloc[i].va) {
++			flush_dcache(pm_alloc[i].va, (unsigned)pm_alloc[i].size, FALSE);
++		}
++	}
++	memcpy(x, s->x, sizeof(x));
++	_disable_preemption();
++	for (;;) {
++		pm_smc_once(x);
++		if (x[0] != 1 || resumes >= 100000) {	/* QCOM_SCM_INTERRUPTED */
++			break;
++		}
++		uint64_t a6 = x[6];
++		memcpy(x, s->x, sizeof(x));
++		x[0] = 1;
++		x[6] = a6;
++		resumes++;
++	}
++	_enable_preemption();
++	for (int i = 0; i < PMEM_LIST_MAX; i++) {
++		if (pm_alloc[i].va) {
++			flush_dcache(pm_alloc[i].va, (unsigned)pm_alloc[i].size, FALSE);
++		}
++	}
++	memcpy(s->x, x, 4 * sizeof(uint64_t));
++	printf("BLUE PMEM: smc %#llx -> %#llx %#llx %#llx %#llx%s\n", fn, x[0], x[1], x[2], x[3],
++	    resumes ? " (resumed)" : "");
++	return 0;
++}
++
++static int
++pm_do_alloc(struct pmem_alloc *a, bool below4g)
++{
++	vm_size_t size = round_page(a->size);
++	uint64_t align = a->align > PAGE_SIZE ? a->align : PAGE_SIZE;
++	if (size == 0 || size > (64u << 20) || (align & (align - 1))) {
++		return EINVAL;
++	}
++	int slot = -1;
++	for (int i = 0; i < PMEM_LIST_MAX; i++) {
++		if (!pm_alloc[i].va) {
++			slot = i;
++			break;
++		}
++	}
++	if (slot < 0) {
++		return ENOSPC;
++	}
++	vm_offset_t va = 0;
++	if (kmem_alloc_contig(kernel_map, &va, size, PAGE_MASK, below4g ? (ppnum_t)(atop_64(1ULL << 32) - 1) : 0,
++	    (ppnum_t)(atop_64(align) - 1), KMA_DATA | KMA_ZERO, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
++		return ENOMEM;
++	}
++	ppnum_t pn = pmap_find_phys(kernel_pmap, (addr64_t)va);
++	if (!pn) {
++		kmem_free(kernel_map, va, size);
++		return ENOMEM;
++	}
++	a->pa = ptoa_64(pn);
++	flush_dcache(va, (unsigned)size, FALSE);
++	pm_alloc[slot].va = va;
++	pm_alloc[slot].pa = a->pa;
++	pm_alloc[slot].size = size;
++	printf("BLUE PMEM: alloc %llu bytes at %#llx (pid %d)\n", (uint64_t)size, a->pa, proc_selfpid());
++	return 0;
++}
++
++static int
++pm_ioctl(__unused dev_t dev, u_long cmd, caddr_t data, __unused int flag, __unused struct proc *p)
++{
++	int err = 0;
++	lck_mtx_lock(&blueline_pmem_lock);
++	switch (cmd) {
++	case PMEM_ALLOC:
++	case PMEM_ALLOC32:
++		err = pm_do_alloc((struct pmem_alloc *)data, cmd == PMEM_ALLOC32);
++		break;
++	case PMEM_FREE: {
++		uint64_t pa = *(uint64_t *)data;
++		err = ENOENT;
++		for (int i = 0; i < PMEM_LIST_MAX; i++) {
++			if (pm_alloc[i].va && pm_alloc[i].pa == pa) {
++				kmem_free(kernel_map, pm_alloc[i].va, (vm_size_t)pm_alloc[i].size);
++				pm_alloc[i].va = 0;
++				err = 0;
++				break;
++			}
++		}
++		break;
++	}
++	case PMEM_SMC:
++		err = pm_smc((struct pmem_smc *)data);
++		break;
++	case PMEM_LIST: {
++		struct pmem_list *l = (struct pmem_list *)data;
++		bzero(l, sizeof(*l));
++		for (int i = 0; i < PMEM_LIST_MAX; i++) {
++			if (pm_alloc[i].va) {
++				l->ent[l->count].pa = pm_alloc[i].pa;
++				l->ent[l->count].size = pm_alloc[i].size;
++				l->count++;
++			}
++		}
++		break;
++	}
++	default:
++		err = ENOTTY;
++	}
++	lck_mtx_unlock(&blueline_pmem_lock);
++	return err;
++}
++
++static const struct cdevsw blueline_pmem_cdevsw = {
++	.d_open       = pm_open,
++	.d_close      = pm_close,
++	.d_read       = pm_read,
++	.d_write      = pm_write,
++	.d_ioctl      = pm_ioctl,
++	.d_stop       = eno_stop,
++	.d_reset      = eno_reset,
++	.d_ttys       = NULL,
++	.d_select     = eno_select,
++	.d_mmap       = eno_mmap,
++	.d_strategy   = eno_strat,
++	.d_reserved_1 = eno_getc,
++	.d_reserved_2 = eno_putc,
++	.d_type       = 0,
++};
++
++void
++blueline_pmem_init(void)
++{
++	uint32_t on = 0;
++	PE_parse_boot_argn("bluepmem", &on, sizeof(on));
++	if (!on) {
++		return;
++	}
++	int major = cdevsw_add(-1, &blueline_pmem_cdevsw);
++	if (major < 0) {
++		printf("BLUE PMEM: cdevsw_add failed (%d)\n", major);
++		return;
++	}
++	devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0600, "pmem");
++	printf("BLUE PMEM: /dev/pmem ready (major %d): QSEE calls only, own buffers only\n", major);
++}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -824,6 +824,11 @@
+ 	blueline_keys_init();
+ 	blueline_touch_init();
+ 	{
++		/* /dev/pmem for the QSEE (TrustZone app) client, off unless bluepmem=1 (patch 0273). */
++		extern void blueline_pmem_init(void);
++		blueline_pmem_init();
++	}
++	{
+ 		/* WCN3990 Bluetooth over UART6, off unless bluebt=1 (patch 0255, blueline_bt.c). */
+ 		extern void blueline_bt_init(void);
+ 		blueline_bt_init();

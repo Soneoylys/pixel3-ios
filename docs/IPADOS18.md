@@ -236,6 +236,14 @@ information-element area. It retains the `0x48c`-byte reply for older callers.
 The hardware path reports the scan age in milliseconds and leaves the new
 timestamp field zero until its clock convention is verified.
 
+For a GNSS diagnostic boot, use `bluegnss=1` with `bluewifi=6 bluewifi_step=4`
+and pass `--modem-fs DIR` with the Pixel vendor MCFG files prepared by
+upstream's `tools/modem-fs.sh`. Patch 0241 serves those files read-only.
+Patches 0266–0268 start a QMI LOC session and restart it after the modem
+reaches the requested low-power mode. The upstream test kept the session
+running without a satellite fix. The standard export leaves the GNSS
+diagnostic off and sets `bluemodemsmem=0` to retain its Wi-Fi boot behavior.
+
 Speaker playback uses the upstream RedwoodAudio HAL and
 `/dev/redwood-audio`. The kernel stages the ADSP firmware, GLINK/APR transport,
 QUAT TDM and both CS35L36 amps. It retains the upstream idle wakeup reduction
@@ -308,10 +316,11 @@ Update `tools/stage-xnu18.py` for board changes that need Darwin 24 staging.
 Keep the board fixes in the upstream patches. Verify both shim layouts after
 changes to the shared loader.
 
-The current export uses upstream `b0ec157`, before patches 0266–0269 for
-GNSS and modem diagnostics. Bluetooth discovery and pairing, the camera
-capture chain, and CommCenter integration are present in the iOS 16
-reference and still need their Darwin 24 and 22H390 userland adaptations.
+The upstream merge through `1ec3077` includes the iOS 16 GNSS and Touch ID
+work. The Darwin 24 build stages GNSS patches 0241 and 0266–0268. The later
+GNSS and Touch ID patches remain in the shared iOS 16 patch stack. Bluetooth
+discovery and pairing, the camera capture chain, and CommCenter integration
+still need their Darwin 24 and 22H390 userland adaptations.
 
 The owner's separate UniXNU Blueline port uses the same Darwin branch with
 iPadOS 18.7.11. Its run logs can cross-check Pixel hardware and iPadOS ABI

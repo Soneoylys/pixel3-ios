@@ -1,0 +1,97 @@
+0283: one lock for every TrustZone call (blueline_scm, GPU zap, /dev/pmem), as Linux msm's scm_lock.
+
+FPC sensor-init resets the SoC (PS_HOLD) on roughly half the boots, always on the first long app call shortly after
+boot; ten in a row on a boot that got past it all pass (fpc20, every core). Early boot also runs SCM calls of its
+own (Wi-Fi/ADSP PIL and memory assign, LMh, GPU zap), from blueline_scm (its own mutex), the GPU (no lock) and
+/dev/pmem (no lock). They now share blueline_scm's mutex; /dev/pmem holds it for the whole call.
+
+diff -uN a/bsd/dev/blueline_gpu.c b/bsd/dev/blueline_gpu.c
+--- a/bsd/dev/blueline_gpu.c
++++ b/bsd/dev/blueline_gpu.c
+@@ -2994,6 +2994,9 @@
+  * x0 fn id, x1 arginfo, x2..x4 args; INTERRUPTED resumed with x0 = 1, x1..x5
+  * as sent and x6 = TZ's; V2_EBUSY retried. Returns x0 (signed), x1 in *r1.
+  */
++void blueline_scm_serialize_begin(void);	/* 0283, blueline_scm.c */
++void blueline_scm_serialize_end(void);
++
+ static int64_t
+ zap_smc(uint32_t svc, uint32_t cmd, uint64_t arginfo, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t *r1,
+     unsigned *resumes)
+@@ -3062,7 +3065,9 @@
+ 	printf("BLUELINE GPU: zap: about to SMC %s: x0 %#x x1 %#llx x2 %#llx x3 %#llx x4 %#llx\n", what,
+ 	    ZSCM_SMC64 | ZSCM_OWNER_SIP | ZSCM_FNID(svc, cmd), (unsigned long long)arginfo, (unsigned long long)a0,
+ 	    (unsigned long long)a1, (unsigned long long)a2);
++	blueline_scm_serialize_begin();	/* 0283 */
+ 	int64_t rc = zap_smc(svc, cmd, arginfo, a0, a1, a2, &r1, &resumes);
++	blueline_scm_serialize_end();
+ 	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+ 	printf("BLUELINE GPU: zap: %s -> rc %lld %s, x1 %#llx, %u resume(s), %llu us\n", what, (long long)rc, zap_err(rc),
+ 	    (unsigned long long)r1, resumes, ns / 1000);
+diff -uN a/bsd/dev/blueline_pmem.c b/bsd/dev/blueline_pmem.c
+--- a/bsd/dev/blueline_pmem.c
++++ b/bsd/dev/blueline_pmem.c
+@@ -47,6 +47,8 @@
+ 
+ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+ extern void _disable_preemption(void);
++void blueline_scm_serialize_begin(void);	/* 0283, blueline_scm.c */
++void blueline_scm_serialize_end(void);
+ extern processor_t thread_bind(processor_t);	/* 0281 */
+ extern processor_t cpu_to_processor(int);
+ extern void _enable_preemption(void);
+@@ -261,6 +263,7 @@
+ 	 * on another core while the first one could enter PSCI idle (fpc16/fpc17: silent resets mid-call). Linux's
+ 	 * qcom_scm resumes on the CPU that started the call in practice; here it is enforced.
+ 	 */
++	blueline_scm_serialize_begin();	/* 0283: one TrustZone call at a time, kernel-wide */
+ 	processor_t prev_bind = thread_bind(cpu_to_processor(pm_cpu >= 0 && pm_cpu < 8 ? pm_cpu : cpu_number()));
+ 	thread_block(THREAD_CONTINUE_NULL);	/* now on the bound core */
+ 	int cpu0 = cpu_number();
+@@ -287,6 +290,7 @@
+ 	uint64_t ns;
+ 	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+ 	thread_bind(prev_bind);
++	blueline_scm_serialize_end();
+ 	memcpy(s->x, x, 4 * sizeof(uint64_t));
+ 	printf("BLUE PMEM: smc %#llx -> %#llx %#llx %#llx %#llx (%u resumes, %llu ms, cpu %d%s)\n", fn, x[0], x[1], x[2],
+ 	    x[3], resumes, ns / 1000000, cpu0, moved ? ", MOVED" : "");
+diff -uN a/bsd/dev/blueline_scm.c b/bsd/dev/blueline_scm.c
+--- a/bsd/dev/blueline_scm.c
++++ b/bsd/dev/blueline_scm.c
+@@ -35,6 +35,18 @@
+ 
+ static LCK_GRP_DECLARE(blueline_scm_grp, "blueline_scm");
+ static LCK_MTX_DECLARE(blueline_scm_lock, &blueline_scm_grp);
++
++void
++blueline_scm_serialize_begin(void)
++{
++	lck_mtx_lock(&blueline_scm_lock);
++}
++
++void
++blueline_scm_serialize_end(void)
++{
++	lck_mtx_unlock(&blueline_scm_lock);
++}
+ static vm_offset_t scm_va;
+ static uint64_t scm_pa;
+ 
+diff -uN a/bsd/dev/blueline_scm.h b/bsd/dev/blueline_scm.h
+--- a/bsd/dev/blueline_scm.h
++++ b/bsd/dev/blueline_scm.h
+@@ -42,6 +42,13 @@
+  * 20 times 30 ms apart (__scm_smc_do). WAITQ_SLEEP is reported, not handled.
+  * Returns x0 as a signed 32-bit value; res[0..2] = x1..x3.
+  */
++/*
++ * 0283: the one lock every TrustZone (SCM/QSEE) call holds, as Linux msm's scm_lock: blueline_scm_call, the GPU zap
++ * PAS calls and /dev/pmem (for a whole call, INTERRUPTED resumes included). Thread context only.
++ */
++void blueline_scm_serialize_begin(void);
++void blueline_scm_serialize_end(void);
++
+ int64_t blueline_scm_call(bool fast, uint32_t fnid, uint32_t arginfo, const uint64_t *args,
+     unsigned nargs, uint64_t res[3], unsigned *resumes);
+ 

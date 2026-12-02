@@ -8,7 +8,7 @@
  *                          "0:tap,540,1200;0:wait,500;0:snap"
  *   bluectl mkdir PATH...  each directory and its parents (mode 755); the phone has no mkdir
  *   bluectl sysctl NAME... each integer sysctl's value (4 or 8 bytes), or its
- *                          string
+ *                          string; NAME=VALUE sets an int sysctl (e.g. kern.sweet_mesa=0)
  */
 #include <errno.h>
 #include <stdio.h>
@@ -74,6 +74,18 @@ main(int argc, char **argv)
 		for (int i = 2; i < argc; i++) {
 			char b[512];
 			size_t n = sizeof(b) - 1;
+			char *eq = strchr(argv[i], '=');
+			if (eq != NULL) {
+				*eq = 0;
+				int v = (int)strtol(eq + 1, NULL, 0);
+				if (sysctlbyname(argv[i], NULL, NULL, &v, sizeof(v)) != 0) {
+					printf("%s=%d: %s\n", argv[i], v, strerror(errno));
+					rc = 1;
+				} else {
+					printf("%s=%d: ok\n", argv[i], v);
+				}
+				continue;
+			}
 			if (sysctlbyname(argv[i], b, &n, NULL, 0) != 0) {
 				printf("%s: %s\n", argv[i], strerror(errno));
 				rc = 1;
@@ -88,6 +100,6 @@ main(int argc, char **argv)
 		}
 		return rc;
 	}
-	fprintf(stderr, "usage: bluectl snap | bluectl touch SCRIPT | bluectl mkdir PATH... | bluectl sysctl NAME...\n");
+	fprintf(stderr, "usage: bluectl snap | bluectl touch SCRIPT | bluectl mkdir PATH... | bluectl sysctl NAME[=VALUE]...\n");
 	return 2;
 }

@@ -1,0 +1,66 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] blueline: gnss reads engine lock and NMEA types
+
+With bluegnss=1, ask LOC for the engine lock (0x3B) and NMEA types
+(0x3F) after registering events. A mobile-initiated lock is cleared
+(Set Engine Lock none; the modem's EFS writes are dropped by rmtfs, so
+this lasts one boot); NMEA without GGA/GSV is set to all types.
+gps8-9: in low power the session runs with no SV or NMEA data.
+---
+--- a/bsd/dev/blueline_wifi.c
++++ b/bsd/dev/blueline_wifi.c
+@@ -2875,6 +2875,10 @@
+ #define DMS_GET_OP_MODE		0x2du
+ #define DMS_SET_OP_MODE		0x2eu
+ #define LOC_STOP		0x23u
++#define LOC_SET_ENGINE_LOCK	0x3au	/* 0269 */
++#define LOC_GET_ENGINE_LOCK	0x3bu
++#define LOC_SET_NMEA_TYPES	0x3eu
++#define LOC_GET_NMEA_TYPES	0x3fu
+ #define QMI_INDICATION		4
+ 
+ static struct {
+@@ -3132,6 +3136,8 @@
+ 		if (m.id == LOC_REG_EVENTS) {
+ 			uint8_t b[16];
+ 			uint32_t mode = 4;	/* standalone */
++			gnss_send(LOC_GET_ENGINE_LOCK, b, 0);	/* 0269: answers come as indications */
++			gnss_send(LOC_GET_NMEA_TYPES, b, 0);
+ 			gnss_send(LOC_SET_OP_MODE, b, gnss_tlv(b, 0x01, &mode, 4));
+ 		} else if (m.id == LOC_SET_OP_MODE && !gn.started) {
+ 			gn.started = true;
+@@ -3187,7 +3193,34 @@
+ 		break;
+ 	case LOC_SET_OP_MODE:
+ 		printf("BLUELINE GNSS: operation mode set: status %u\n", qmi_u32(&m, 0x01, 0xffffffffu));
++		break;
++	case LOC_GET_ENGINE_LOCK: {	/* 0269: 1 none, 2 mobile-initiated, 3 network-initiated, 4 all */
++		uint32_t lk = qmi_u32(&m, 0x10, 0xffffffffu);
++		printf("BLUELINE GNSS: engine lock %u (status %u)\n", lk, qmi_u32(&m, 0x01, 0xffffffffu));
++		if (lk == 2 || lk == 4) {
++			uint8_t b[16];
++			uint32_t none = 1;
++			printf("BLUELINE GNSS: mobile-initiated sessions locked: unlocking\n");
++			gnss_send(LOC_SET_ENGINE_LOCK, b, gnss_tlv(b, 0x01, &none, 4));
++		}
+ 		break;
++	}
++	case LOC_SET_ENGINE_LOCK:
++		printf("BLUELINE GNSS: engine lock set: status %u\n", qmi_u32(&m, 0x01, 0xffffffffu));
++		break;
++	case LOC_GET_NMEA_TYPES: {
++		uint32_t t = qmi_u32(&m, 0x10, 0xffffffffu);
++		printf("BLUELINE GNSS: NMEA types %#x (status %u)\n", t, qmi_u32(&m, 0x01, 0xffffffffu));
++		if (t != 0xffffffffu && (t & 0x5u) != 0x5u) {	/* GGA and GSV wanted */
++			uint8_t b[16];
++			uint32_t all = 0x1ffu;
++			gnss_send(LOC_SET_NMEA_TYPES, b, gnss_tlv(b, 0x01, &all, 4));
++		}
++		break;
++	}
++	case LOC_SET_NMEA_TYPES:
++		printf("BLUELINE GNSS: NMEA types set: status %u\n", qmi_u32(&m, 0x01, 0xffffffffu));
++		break;
+ 	default:
+ 		if (++gn.n_other <= 10) {
+ 			printf("BLUELINE GNSS: indication %#x, %u bytes\n", m.id, m.len);

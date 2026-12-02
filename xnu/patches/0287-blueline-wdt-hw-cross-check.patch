@@ -1,0 +1,46 @@
+0287: hw watchdog mode also runs the cross-CPU checker; it panics when the pet timer's CPU (cpu0) took no timer
+interrupt for bluewdt_watch ms (default 3000, 0 off).
+
+fpc24a (0286): cpu0 went dark again but no other CPU spun on a lock it held, so nothing panicked: the log just
+stops and the watchdog bites 30 s later. Now the checker on the last CPU panics, which runs the panic hook
+(breadcrumbs, cpu0 PC samples) before the bite.
+
+--- a/bsd/dev/blueline_wdt.c	2026-12-01 21:41:16
++++ b/bsd/dev/blueline_wdt.c	2026-12-01 21:41:17
+@@ -161,6 +161,8 @@
+ #define ED_DEVID        0xfc8u
+ #define ED_CIDR0        0xff0u
+ static vm_offset_t bw_dbg[8];
++static int bw_watch_ms = 3000;		/* 0287: bluewdt_watch=MS (0 off): hw mode's cross-CPU check of the pet timer */
++static uint64_t bw_watch_abs;
+ static int bw_pcsr = 1;
+ 
+ static uint64_t
+@@ -261,6 +263,16 @@
+ 	uint64_t now = mach_absolute_time();
+ 
+ 	os_atomic_inc(&bw_checks, relaxed);
++	if (bw.mode == BW_HW) {
++		/* 0287: hw watch: the pet timer's CPU went silent (no timer interrupt): panic here, so the panic hook
++		 * prints the breadcrumbs and samples that CPU's PC before the bite */
++		uint64_t cb = now - os_atomic_load(&bw_cb_beat, relaxed);
++		if (!os_atomic_load(&bw_suspended, relaxed) && cb > bw_watch_abs && !os_atomic_xchg(&bw_fired, true, relaxed)) {
++			panic("BLUELINE WDT: cpu%d (pet timer) took no timer interrupt for %llu ms", bw.pet_cpu, bw_ms(cb));
++		}
++		timer_call_enter(&bw.check_call, now + bw.period_abs, TIMER_CALL_SYS_CRITICAL | TIMER_CALL_LOCAL);
++		return;
++	}
+ 	if (!os_atomic_load(&bw_suspended, relaxed)) {
+ 		uint64_t cb = now - os_atomic_load(&bw_cb_beat, relaxed);
+ 		uint64_t tb = now - os_atomic_load(&bw_thread_beat, relaxed);
+@@ -334,7 +346,9 @@
+ 	timer_call_enter(&bw.pet_call, mach_absolute_time() + bw.period_abs / 4,
+ 	    TIMER_CALL_SYS_CRITICAL | TIMER_CALL_LOCAL);
+ 	int check_on = -1;
+-	if (bw.mode == BW_SW) {
++	(void)PE_parse_boot_argn("bluewdt_watch", &bw_watch_ms, sizeof(bw_watch_ms));
++	nanoseconds_to_absolutetime((uint64_t)bw_watch_ms * NSEC_PER_MSEC, &bw_watch_abs);
++	if (bw.mode == BW_SW || (bw_watch_ms > 0 && bw.check_cpu != bw.pet_cpu)) {
+ 		bw_bind(bw.check_cpu);
+ 		check_on = cpu_number();
+ 		timer_call_enter(&bw.check_call, mach_absolute_time() + bw.period_abs,

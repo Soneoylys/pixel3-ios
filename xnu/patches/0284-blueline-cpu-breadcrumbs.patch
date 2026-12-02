@@ -1,0 +1,163 @@
+0284: per-CPU breadcrumbs (last IRQ, last SMC / FPC poll) printed by the watchdog's panic hook.
+
+fpc21b: during the 6th FPC sensor-init (SMC on cpu5), cpu4 panicked on a ticket spinlock held for 3 s by a
+thread on cpu0, and cpu0 could not be halted, so there is no backtrace for it (fpc10 had the same shape with a
+waitq lock). Each CPU now records the interrupt it last entered / left and the SMC or FPC latch read it last
+started / finished, with time and thread; blueline_wdt_panic prints them, so the next one names what cpu0 was in.
+
+--- a/bsd/dev/blueline_fpc.c
++++ b/bsd/dev/blueline_fpc.c
+@@ -112,11 +112,18 @@
+ 	    rcfg, fpc_rd(fpc_rst, TLMM_CFG), icfg, fpc_rd(fpc_irqp, TLMM_CFG));
+ }
+ 
++void blue_crumb(uint32_t kind, uint64_t v);	/* 0284, osfmk/arm64/sleh.c */
+ /* One latch check: true if gpio121 latched a rising edge (status cleared, counted, waiters woken). */
+ static bool
+ fpc_poll_once(void)
+ {
+-	if (!fpc_irqp || !(fpc_rd(fpc_irqp, TLMM_INTR_ST) & 1u)) {
++	if (!fpc_irqp) {
++		return false;
++	}
++	blue_crumb(0x19, FPC_IRQ_PA + TLMM_INTR_ST);
++	uint32_t st = fpc_rd(fpc_irqp, TLMM_INTR_ST);
++	blue_crumb(0x1a, st);
++	if (!(st & 1u)) {
+ 		return false;
+ 	}
+ 	fpc_wr(fpc_irqp, TLMM_INTR_ST, 0);
+--- a/bsd/dev/blueline_gpu.c
++++ b/bsd/dev/blueline_gpu.c
+@@ -2994,6 +2994,7 @@
+  * x0 fn id, x1 arginfo, x2..x4 args; INTERRUPTED resumed with x0 = 1, x1..x5
+  * as sent and x6 = TZ's; V2_EBUSY retried. Returns x0 (signed), x1 in *r1.
+  */
++void blue_crumb(uint32_t kind, uint64_t v);	/* 0284, osfmk/arm64/sleh.c */
+ void blueline_scm_serialize_begin(void);	/* 0283, blueline_scm.c */
+ void blueline_scm_serialize_end(void);
+ 
+@@ -3017,10 +3018,12 @@
+ 			register uint64_t x5 __asm__("x5") = 0;
+ 			register uint64_t x6 __asm__("x6") = a6;
+ 			register uint64_t x7 __asm__("x7") = 0;
++			blue_crumb(0x17, id);
+ 			__asm__ volatile ("smc #0"
+ 			    : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5), "+r"(x6), "+r"(x7)
+ 			    :
+ 			    : "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "cc", "memory");
++			blue_crumb(0x18, x0);
+ 			if (x0 == ZSCM_INTERRUPTED) {
+ 				id = ZSCM_INTERRUPTED;
+ 				a6 = x6;
+--- a/bsd/dev/blueline_pmem.c
++++ b/bsd/dev/blueline_pmem.c
+@@ -213,9 +213,11 @@
+ 	}
+ }
+ 
++void blue_crumb(uint32_t kind, uint64_t v);	/* 0284, osfmk/arm64/sleh.c */
+ static void
+ pm_smc_once(uint64_t x[8])
+ {
++	blue_crumb(0x13, x[0]);
+ 	register uint64_t x0 __asm__("x0") = x[0];
+ 	register uint64_t x1 __asm__("x1") = x[1];
+ 	register uint64_t x2 __asm__("x2") = x[2];
+@@ -228,6 +230,7 @@
+             : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5), "+r"(x6), "+r"(x7)
+             :
+             : "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
++	blue_crumb(0x14, x0);
+ 	x[0] = x0;
+ 	x[1] = x1;
+ 	x[2] = x2;
+--- a/bsd/dev/blueline_scm.c
++++ b/bsd/dev/blueline_scm.c
+@@ -84,6 +84,7 @@
+ 	return (void *)scm_va;
+ }
+ 
++void blue_crumb(uint32_t kind, uint64_t v);	/* 0284, osfmk/arm64/sleh.c */
+ static int64_t
+ scm_smc(bool fast, uint64_t a[8], uint64_t res[3], unsigned *resumes)
+ {
+@@ -98,10 +99,12 @@
+ 		register uint64_t x5 __asm__("x5") = a[5];
+ 		register uint64_t x6 __asm__("x6") = a6;
+ 		register uint64_t x7 __asm__("x7") = a[7];
++		blue_crumb(0x15, id);
+ 		__asm__ volatile ("smc #0"
+ 		    : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5), "+r"(x6), "+r"(x7)
+ 		    :
+ 		    : "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "cc", "memory");
++		blue_crumb(0x16, x0);
+ 		/* 0134 behaviour: only standard (yielding) calls are resumed. */
+ 		if (x0 == SCM_INTERRUPTED && !fast) {
+ 			id = SCM_INTERRUPTED;
+--- a/bsd/dev/blueline_wdt.c	2026-12-01 21:09:16
++++ b/bsd/dev/blueline_wdt.c	2026-12-01 21:09:17
+@@ -538,6 +538,19 @@
+ 	}
+ 	bw_log_direct("BLUELINE WDT: panic on cpu%d: writing the log to UFS, then %s\n", cpu_number(),
+ 	    bite ? "the watchdog bites" : "PSCI reset");
++	{	/* 0284: what each CPU did last (kind 1/2 irq in/out, 0x13/14 pmem smc in/out, 0x15/16 scm, 0x17/18 gpu zap, 0x19/1a fpc poll) */
++		extern volatile uint64_t blue_crumbs[8][6];
++		uint64_t now = mach_absolute_time();
++		for (int c = 0; c < 8; c++) {
++			for (int k = 0; k < 6; k += 3) {
++				uint64_t w = blue_crumbs[c][k], t = blue_crumbs[c][k + 1];
++				if (w) {
++					bw_log_direct("BLUELINE WDT: cpu%d %s kind %#llx val %#llx %llu ms ago thread %#llx\n", c,
++					    k ? "smc/poll" : "irq", w >> 56, w & ((1ULL << 56) - 1), bw_ms(now - t), blue_crumbs[c][k + 2]);
++				}
++			}
++		}
++	}
+ 	int error = sweet_log_flush_emergency();
+ 	if (bite) {
+ 		bw_log_direct("BLUELINE WDT: panic log written (%d); bite in <= %u s\n", error, bw.secs);
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1901,7 +1901,25 @@
+ extern bool sweet_spi_dispatch(uint32_t intid);	/* pexpert/arm/pe_fiq.c (ios-sailfish 0181) */
+ #endif
+ 
++#if defined(SWEET)
++/*
++ * 0284: per-CPU breadcrumbs for hangs where the stuck CPU cannot be halted (no backtrace): [0..2] the last
++ * interrupt (kind 1 = entered, 2 = done; intid), [3..5] the last SMC or FPC poll (kinds 0x13..0x1a); each
++ * with mach time and the thread. blueline_wdt_panic prints them.
++ */
++volatile uint64_t blue_crumbs[8][6];
++void blue_crumb(uint32_t kind, uint64_t v);
+ void
++blue_crumb(uint32_t kind, uint64_t v)
++{
++	volatile uint64_t *c = blue_crumbs[cpu_number() & 7] + (kind < 0x10 ? 0 : 3);
++	c[0] = ((uint64_t)kind << 56) | (v & ((1ULL << 56) - 1));
++	c[1] = mach_absolute_time();
++	c[2] = (uint64_t)current_thread();
++}
++#endif
++
++void
+ sleh_irq(arm_saved_state_t *state)
+ {
+ 	cpu_data_t * cdp __unused             = getCpuDatap();
+@@ -1921,6 +1939,7 @@
+ 	if (intid >= 1020 && intid <= 1023) {
+ 		return; /* spurious */
+ 	}
++	blue_crumb(1, intid);
+ 	if (intid == sweet_vtimer_intid) {
+ 		sleh_interrupt_handler_prologue(state, DBG_INTR_TYPE_TIMER);
+ 		cdp->cpu_decrementer = -1; /* Large */
+@@ -1946,6 +1965,7 @@
+ 		}
+ 		__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
+ 	}
++	blue_crumb(2, intid);
+ 	__builtin_arm_isb(ISB_SY);
+ #else
+ 	sleh_interrupt_handler_prologue(state, DBG_INTR_TYPE_OTHER);

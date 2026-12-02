@@ -1,0 +1,61 @@
+0281: /dev/pmem SMCs stay on one CPU for the whole call, resumes included.
+
+With 0280 an INTERRUPTED QSEE call could be preempted and resumed on another core while the first core went to
+PSCI idle; fpc16 (gatekeeper verify) and fpc17 (FPC sensor-init) reset silently mid-call. The calling thread is now
+bound to its CPU from the first SMC to the last resume (preemptible, not migratable); the log line names the CPU and
+flags a resume on another core.
+
+--- a/bsd/dev/blueline_pmem.c
++++ b/bsd/dev/blueline_pmem.c
+@@ -36,6 +36,8 @@
+ #include <miscfs/devfs/devfs.h>
+ #include <kern/locks.h>
+ #include <kern/clock.h>
++#include <kern/cpu_number.h>
++#include <kern/sched_prim.h>
+ #include <machine/machine_routines.h>
+ #include <arm/caches_internal.h>
+ #include <vm/pmap.h>
+@@ -45,6 +47,8 @@
+ 
+ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+ extern void _disable_preemption(void);
++extern processor_t thread_bind(processor_t);	/* 0281 */
++extern processor_t cpu_to_processor(int);
+ extern void _enable_preemption(void);
+ void blueline_pmem_init(void);
+ extern uint32_t blueline_cmddb_addr(const char *id);	/* blueline_touch.c */
+@@ -251,10 +255,20 @@
+ 	 * preempted, as in Linux's qcom_scm retry loop: a long TA call (FPC sensor-init: fpc11/fpc14) spun here with
+ 	 * preemption off for seconds and starved that CPU (USB link and log went silent).
+ 	 */
++	/*
++	 * 0281: ...but the thread stays on one CPU for the whole call. Unbound, a preempted INTERRUPTED call was resumed
++	 * on another core while the first one could enter PSCI idle (fpc16/fpc17: silent resets mid-call). Linux's
++	 * qcom_scm resumes on the CPU that started the call in practice; here it is enforced.
++	 */
++	processor_t prev_bind = thread_bind(cpu_to_processor(cpu_number()));
++	thread_block(THREAD_CONTINUE_NULL);	/* now on the bound core */
++	int cpu0 = cpu_number();
++	unsigned moved = 0;
+ 	memcpy(x, s->x, sizeof(x));
+ 	uint64_t t0 = mach_absolute_time();
+ 	for (;;) {
+ 		_disable_preemption();
++		moved += cpu_number() != cpu0;
+ 		pm_smc_once(x);
+ 		_enable_preemption();
+ 		if (x[0] != 1 || resumes >= 1000000) {	/* QCOM_SCM_INTERRUPTED */
+@@ -268,9 +282,10 @@
+ 	}
+ 	uint64_t ns;
+ 	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++	thread_bind(prev_bind);
+ 	memcpy(s->x, x, 4 * sizeof(uint64_t));
+-	printf("BLUE PMEM: smc %#llx -> %#llx %#llx %#llx %#llx (%u resumes, %llu ms)\n", fn, x[0], x[1], x[2], x[3],
+-	    resumes, ns / 1000000);
++	printf("BLUE PMEM: smc %#llx -> %#llx %#llx %#llx %#llx (%u resumes, %llu ms, cpu %d%s)\n", fn, x[0], x[1], x[2],
++	    x[3], resumes, ns / 1000000, cpu0, moved ? ", MOVED" : "");
+ 	return 0;
+ }
+ 

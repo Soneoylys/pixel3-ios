@@ -1,0 +1,85 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] blueline: diag streams stream 1, events, re-announces DATA
+
+bluediag=1: gps11 shows the CMD path works (0x7c build id and 0x7d set
+masks answered), but nothing arrives on DATA. Turn on event reporting
+(0x60) as a second source of DATA traffic, announce DATA and DCI again
+after each DIAG_ID, and dump truncated CNTL packets. BUFFERING_TX_MODE
+goes to stream 1 as downstream diagfwd_cntl.c (diag-router: 0), followed
+by PERIPHERAL_BUF_DRAIN_IMM. bluediag & 8 also sends msg and event masks
+with status ALL_ENABLED.
+---
+--- a/bsd/dev/blueline_wifi.c
++++ b/bsd/dev/blueline_wifi.c
+@@ -1596,7 +1596,7 @@
+ static struct {
+ 	bool on, masks_sent, cmd_seen, cmds_sent;
+ 	uint32_t lines, dropped, frames, node, port, cmd_node, cmd_port, features, registers;
+-	uint32_t opts;	/* bluediag: 1 on, | 2 no masks/mode/buffering packets, | 4 no CMD commands */
++	uint32_t opts;	/* bluediag: 1 on, | 2 no masks/mode/buffering packets, | 4 no CMD commands, | 8 all-enabled masks */
+ 	uint32_t level;	/* bluediag_level: the F3 levels CNTL and CMD masks enable (0x1e; 0: CMD sends no 0x7d) */
+ } dg;
+ 
+@@ -1640,6 +1640,7 @@
+ {
+ 	uint8_t build[1] = { 0x7c };
+ 	uint8_t all[8] = { 0x7d, 0x05, 0, 0, 0, 0, 0, 0 };
++	uint8_t events[2] = { 0x60, 0x01 };	/* 0270: EVENT_REPORT on; events go to DATA like F3 */
+ 
+ 	if (!dg.masks_sent || !dg.cmd_seen || dg.cmds_sent || (dg.opts & 4u)) {
+ 		return;
+@@ -1650,6 +1651,7 @@
+ 	if (dg.level) {
+ 		(void)qrtr_send(Q_DATA, DIAG_CMD_PORT, dg.cmd_node, dg.cmd_port, all, sizeof(all));
+ 	}
++	(void)qrtr_send(Q_DATA, DIAG_CMD_PORT, dg.cmd_node, dg.cmd_port, events, sizeof(events));
+ 	printf("BLUELINE DIAG: cmd: build id, all F3 masks %#x -> %u:%#x\n", dg.level, dg.cmd_node, dg.cmd_port);
+ }
+ 
+@@ -1694,12 +1696,26 @@
+ 			memcpy(b + 19 + 4 * i, &v, 4);
+ 		}
+ 		diag_cntl_send(b, len);
++	}
++	if (dg.opts & 8u) {	/* 0270, bluediag & 8: blanket switches, as downstream's ALL_ENABLED status */
++		/* msg mask: cmd 11, stream 1, status 2 (all enabled), mode 0, range 0-0, 1 item: the level */
++		uint8_t am[23] = { 11, 0, 0, 0, 15, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 };
++		/* event mask: cmd 10, stream 1, status 2, event_config 1, no mask bytes */
++		uint8_t ev[15] = { 10, 0, 0, 0, 7, 0, 0, 0, 1, 2, 1, 0, 0, 0, 0 };
++		memcpy(am + 19, &dg.level, 4);
++		diag_cntl_send(am, sizeof(am));
++		diag_cntl_send(ev, sizeof(ev));
+ 	}
+ 	diag_cntl_send(mode, sizeof(mode));
+ 	{
+-		/* BUFFERING_TX_MODE v1: cmd 17, len 6: version 1, stream 0, mode 0 (streaming) */
+-		uint8_t buf[14] = { 17, 0, 0, 0, 6, 0, 0, 0, 1, 0, 0, 0, 0, 0 };
++		/*
++		 * BUFFERING_TX_MODE v1: cmd 17, len 6: version 1, stream, mode 0 (streaming). 0270: stream 1 as downstream
++		 * diagfwd_cntl.c (diag-router sends 0), then PERIPHERAL_BUF_DRAIN_IMM (18, len 5: version 1, stream 1).
++		 */
++		uint8_t buf[14] = { 17, 0, 0, 0, 6, 0, 0, 0, 1, 0, 0, 0, 1, 0 };
++		uint8_t drain[13] = { 18, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0, 1 };
+ 		diag_cntl_send(buf, sizeof(buf));
++		diag_cntl_send(drain, sizeof(drain));
+ 	}
+ 	dg.masks_sent = true;
+ 	diag_send_cmds();
+@@ -1721,6 +1737,7 @@
+ 		memcpy(&len, d + off + 4, 4);
+ 		if (off + 8 + len > n) {
+ 			printf("BLUELINE DIAG: cntl: truncated (cmd %u len %u of %u)\n", cmd, len, n - off);
++			diag_hex("cntl-trunc", d + off, n - off);	/* 0270 */
+ 			return;
+ 		}
+ 		if (cmd == 8 && len >= 5) {	/* FEATURE_MASK: u32 mask_len, then that many mask bytes (the modem: 3) */
+@@ -1784,6 +1801,9 @@
+ 			memcpy(rb + 12, &id, 4);
+ 			memcpy(rb + 16, name, nl + 1);
+ 			diag_cntl_send(rb, 16 + nl + 1);
++			/* 0270: announce DATA and DCI again, in case the modem looked them up before our first NEW_SERVER */
++			(void)qrtr_new_server(DIAG_SERVICE, 2, 0, DIAG_DATA_PORT);
++			(void)qrtr_new_server(DIAG_SERVICE, 4, 0, DIAG_DCI_PORT);
+ 			/* downstream (diag_send_updates_peripheral): masks, mode and buffering only after the diag id */
+ 			if (!(dg.opts & 2u)) {
+ 				diag_send_masks();

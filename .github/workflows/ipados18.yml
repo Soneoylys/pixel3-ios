@@ -305,7 +305,7 @@ jobs:
           boot_args+=' bluegpu=8 bluegpu_mhz=710 bluegpu_dcvs=1 bluedpu_flip=1 sweetfb_noconsole=1 sweetfb_hz=60 bluesnd=4'
           userland_args="$boot_args ufsrw=1 rootrw=1 bluesbphone=1"
           # Upstream's live MAX1720x/PMI8998 path and persistent Wi-Fi radio loop.
-          userland_args+=' bluebatt=1 bluemax=2 bluelmh=1 bluewifi=6 bluewifi_step=4 bluewifi_watch=0'
+          userland_args+=' bluebatt=1 bluemax=2 bluelmh=1 bluewifi=6 bluewifi_step=4 bluewifi_watch=0 bluemodemsmem=0'
           python3 tools/ipados18-donor.py adt "$build/DeviceTree.j171ap.im4p" "$build/blueline.adt" \
             --gpu-fw work/fw/a630_gmu.bin --gpu-sqe "$fw/a630_sqe.fw" --gpu-zap "$fw/a630_zap.mdt" \
             --wlan-fw "$fw" --adsp-fw "$fw" --haptic-fw "$fw"
@@ -396,7 +396,7 @@ jobs:
           write_flags = {"ufsrw=1", "rootrw=1"}
           assert not write_flags.intersection(baseline_args.split())
           hardware_flags = {"bluesbphone=1", "bluebatt=1", "bluemax=2", "bluelmh=1",
-                            "bluewifi=6", "bluewifi_step=4", "bluewifi_watch=0"}
+                            "bluewifi=6", "bluewifi_step=4", "bluewifi_watch=0", "bluemodemsmem=0"}
           assert (write_flags | hardware_flags).issubset(userland_args.split())
           assert check_trust_payload(linked) > count
           linked_macho = MachO(bytearray(linked_kernel))

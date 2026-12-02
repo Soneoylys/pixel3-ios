@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>FPCD_CONSOLE</key>
+		<string>1</string>
+		<key>FPCD_KEEP_TA</key>
+		<string>1</string>
+		<key>FPCD_LOG</key>
+		<string>/private/var/local/fpc/sweetfpcd.log</string>
+		<key>FPCD_TA_DIR</key>
+		<string>/usr/local/share/fpc</string>
+	</dict>
+	<key>ExitTimeOut</key>
+	<integer>15</integer>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>Label</key>
+	<string>com.blueline.sweetfpcd</string>
+	<key>POSIXSpawnType</key>
+	<string>Interactive</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/fpcd_start</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/private/var/local/fpc/sweetfpcd.launchd.log</string>
+	<key>StandardOutPath</key>
+	<string>/private/var/local/fpc/sweetfpcd.launchd.log</string>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>UserName</key>
+	<string>root</string>
+</dict>
+</plist>

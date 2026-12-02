@@ -1,0 +1,33 @@
+0285: breadcrumbs on the BT UART's register accesses (GENI SE6, QUP wrapper 0; GCC; TLMM).
+
+fpc22d (0284): cpu0's last breadcrumb was its timer interrupt returning, 676 ms before the panic; it took no
+interrupt after that, while the FPC SMC resumed normally on cpu7. That shape fits a CPU stalled on a bus access
+that never completes. The FPC TA drives a QUP SPI in TrustZone, and the BT driver polls GENI UART6 on QUP
+wrapper 0 from a kernel thread. Each BT read now records 0x1b (address) before and 0x1c (value) after; each
+write records 0x1d (address).
+
+--- a/bsd/dev/blueline_bt.c	2026-12-01 21:21:33
++++ b/bsd/dev/blueline_bt.c	2026-12-01 21:21:43
+@@ -137,17 +137,22 @@
+ static int bt_chan;
+ static unsigned oversampling = 32;
+ 
++void blue_crumb(uint32_t kind, uint64_t v);	/* 0284/0285 breadcrumbs, osfmk/arm64/sleh.c */
++
+ static uint32_t
+ rd(vm_offset_t a)
+ {
++	blue_crumb(0x1b, a);	/* 0285: a stalled bus read leaves this without its 0x1c */
+ 	uint32_t v = *(volatile uint32_t *)a;
+ 	__asm__ volatile ("dmb oshld" ::: "memory");
++	blue_crumb(0x1c, v);
+ 	return v;
+ }
+ 
+ static void
+ wr(vm_offset_t a, uint32_t v)
+ {
++	blue_crumb(0x1d, a);
+ 	__asm__ volatile ("dmb oshst" ::: "memory");
+ 	*(volatile uint32_t *)a = v;
+ }

@@ -1,0 +1,56 @@
+0289: sample the PC through the PMU block's PMPCSR (ARMv8.2 PC sampling), not the debug block's EDPCSR.
+
+fpc27a (0288): QDSS on, every core's debug block answers (CIDR 0xb105900d, cpu0 powered, not halted), but
+EDDEVID is 0 and EDPCSR reads 0: the Kryo 385 cores (A75/A55, v8.2) sample in the PMU's external interface.
+PMU at core +0x30000 (0x07030000 + n * 0x100000); PMPCSR +0x200/+0x204 ([63] NS, [62:61] EL), PMCID1SR, PMVIDSR.
+
+--- a/bsd/dev/blueline_wdt.c	2026-12-01 22:15:38
++++ b/bsd/dev/blueline_wdt.c	2026-12-01 22:15:39
+@@ -161,6 +161,14 @@
+ #define ED_DEVID        0xfc8u
+ #define ED_CIDR0        0xff0u
+ static vm_offset_t bw_dbg[8];
++/* 0289: v8.2 cores (Kryo 385 = A75/A55) sample the PC in the PMU block instead (FEAT_PCSRv8p2): PMPCSR at +0x200
++ * ([63] NS, [62:61] EL), PMCID1SR +0x208, PMVIDSR +0x20c; PMU at core +0x30000 */
++#define BW_PMU_PA(n)    (0x07030000u + (n) * 0x100000u)
++#define PM_PCSR         0x200u
++#define PM_PCSR_HI      0x204u
++#define PM_CID1SR       0x208u
++#define PM_VIDSR        0x20cu
++static vm_offset_t bw_pmu[8];
+ static int bw_watch_ms = 3000;		/* 0287: bluewdt_watch=MS (0 off): hw mode's cross-CPU check of the pet timer */
+ static uint64_t bw_watch_abs;
+ static int bw_pcsr = 1;
+@@ -526,6 +534,7 @@
+ 	(void)PE_parse_boot_argn("bluewdt_pcsr", &bw_pcsr, sizeof(bw_pcsr));
+ 	for (int c = 0; bw_pcsr && c < 8; c++) {
+ 		bw_dbg[c] = ml_io_map(BW_DBG_PA(c), 0x1000);	/* 0286: mapped only; touched in the panic hook */
++		bw_pmu[c] = ml_io_map(BW_PMU_PA(c), 0x1000);	/* 0289 */
+ 	}
+ 	if (recovery) {
+ 		uint8_t before = 0, after = 0;
+@@ -645,6 +654,24 @@
+ 				    ((uint64_t)hi << 32) | lo, ctx, vid, (vid >> 31) ? "NS" : "S",
+ 				    (vid >> 30) & 1 ? " EL2" : "", (vid >> 29) & 1 ? " EL3" : "");
+ 				delay(50);
++			}
++			volatile uint32_t *m = (volatile uint32_t *)bw_pmu[c];	/* 0289 */
++			if (m) {
++				uint32_t mcid = (m[ED_CIDR0 / 4] & 0xff) | (m[ED_CIDR0 / 4 + 1] & 0xff) << 8 |
++				    (m[ED_CIDR0 / 4 + 2] & 0xff) << 16 | (m[ED_CIDR0 / 4 + 3] & 0xff) << 24;
++				uint32_t mdevid = m[ED_DEVID / 4], march = m[0xfbc / 4];
++				m[ED_LAR / 4] = 0xc5acce55u;
++				__builtin_arm_isb(ISB_SY);
++				bw_log_direct("BLUELINE WDT: cpu%d pmu %#x: cidr %#x devid %#x devarch %#x\n", c, BW_PMU_PA(c), mcid,
++				    mdevid, march);
++				for (int k = 0; k < (c == 0 ? 8 : 2) && mcid == 0xb105900du; k++) {
++					uint32_t lo = m[PM_PCSR / 4], hi = m[PM_PCSR_HI / 4], ctx = m[PM_CID1SR / 4], vid = m[PM_VIDSR / 4];
++					uint64_t pc = ((uint64_t)hi << 32) | lo;
++					bw_log_direct("BLUELINE WDT: cpu%d pmpcsr %d: %#llx (%s EL%u, pc %#llx, cid %#x vid %#x)\n", c, k, pc,
++					    (pc >> 63) ? "NS" : "S", (unsigned)((pc >> 61) & 3), pc & 0x00ffffffffffffffULL |
++					    ((pc >> 55) & 1 ? 0xff00000000000000ULL : 0), ctx, vid);
++					delay(50);
++				}
+ 			}
+ 		}
+ 		(void)sweet_log_flush_emergency();

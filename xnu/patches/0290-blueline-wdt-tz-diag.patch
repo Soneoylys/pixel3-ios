@@ -1,0 +1,137 @@
+Blueline WDT: dump the TZ diagnostic area (secure interrupt counts per CPU, warm-boot
+and PSCI counters, TZ log ring; Linux tz_log.c layout) at arm time and twice in the
+panic hook, plus the QUP wrapper 1 (fingerprint SPI SE15) clock state. Diagnoses the
+cpu0-inside-TrustZone hang during FPC sensor-init.
+
+--- a/bsd/dev/blueline_wdt.c
++++ b/bsd/dev/blueline_wdt.c
+@@ -173,6 +173,103 @@
+ static uint64_t bw_watch_abs;
+ static int bw_pcsr = 1;
+ static volatile bool bw_dbg_ok;		/* 0288: QDSS clock voted and a debug CIDR read back as CoreSight */
++
++/*
++ * 0290: TZ diagnostic area (Linux tz_log.c, DT qcom,tz-log reg <0x146bf720 0x3000>): IMEM+0x720 holds the PA of
++ * a normal-world-readable area with TZ's per-CPU secure interrupt counts, warm-boot/PSCI counters and its log ring.
++ * Dumped at arm time and twice in the panic hook, so a cpu0 hang inside TZ names the secure interrupt.
++ */
++#define BW_GCC_PA               0x00100000u
++static vm_offset_t bw_tzd, bw_gcc;
++static void bw_log_direct(const char *fmt, ...) __printflike(1, 2);
++
++static void __printflike(1, 2)
++bw_printf(const char *fmt, ...)
++{
++	va_list ap;
++	va_start(ap, fmt);
++	vprintf(fmt, ap);
++	va_end(ap);
++}
++static uint32_t bw_tzd_pa;
++
++static void
++bw_tzdiag(const char *tag, bool ring, void (*out)(const char *, ...))
++{
++	if (!bw_tzd) {
++		return;
++	}
++	volatile uint32_t *h = (volatile uint32_t *)bw_tzd;
++	uint32_t magic = h[0], ver = h[1], ncpu = h[2], boot_off = h[4], int_off = h[6], ring_off = h[7], ring_len = h[8];
++	out("BLUELINE TZD %s: pa %#x magic %#x ver %#x cpus %u boot %#x int %#x ring %#x/%#x\n", tag, bw_tzd_pa, magic,
++	    ver, ncpu, boot_off, int_off, ring_off, ring_len);
++	if (ncpu > 8 || int_off < 8 || int_off >= 0x3000 || boot_off >= 0x3000 || ring_off >= 0x3000) {
++		return;
++	}
++	for (uint32_t c = 0; c < ncpu && boot_off + (c + 1) * 36 <= 0x3000; c++) {	/* tzdbg_boot_info64_t, packed 36 */
++		volatile uint32_t *b = (volatile uint32_t *)(bw_tzd + boot_off + c * 36);
++		out("BLUELINE TZD %s: cpu%u wb %u/%u pc %u/%u psci %u/%u jmp %#x%08x\n", tag, c, b[0], b[1], b[2], b[3], b[4],
++		    b[5], b[7], b[6]);
++	}
++	uint32_t nint = *(volatile uint32_t *)(bw_tzd + int_off - 4);
++	uint32_t next = 0x3000;		/* entry size: 56 (tz >= 4.x, u32 counts) or 88 (u64 counts), from the gap */
++	for (int k = 4; k <= 9; k++) {
++		if (h[k] > int_off && h[k] < next) {
++			next = h[k];
++		}
++	}
++	uint32_t sz = nint && (next - int_off) / nint >= 88 ? 88 : 56;
++	out("BLUELINE TZD %s: %u secure interrupts, entry %u\n", tag, nint, sz);
++	for (uint32_t i = 0; i < nint && i < 64 && int_off + (i + 1) * sz <= 0x3000; i++) {
++		vm_offset_t e = bw_tzd + int_off + i * sz;
++		char d[17];
++		for (int k = 0; k < 16; k++) {
++			char ch = *(volatile char *)(e + 8 + k);
++			d[k] = ch >= 0x20 && ch < 0x7f ? ch : (ch ? '.' : 0);
++		}
++		d[16] = 0;
++		uint32_t n[8] = { 0 };
++		for (uint32_t c = 0; c < ncpu; c++) {
++			n[c] = sz == 88 ? (uint32_t)*(volatile uint64_t *)(e + 24 + c * 8) : *(volatile uint32_t *)(e + 24 + c * 4);
++		}
++		out("BLUELINE TZD %s: int %u (%s) type %#x: %u %u %u %u %u %u %u %u\n", tag, *(volatile uint32_t *)(e + 4), d,
++		    *(volatile uint16_t *)e, n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7]);
++	}
++	if (ring && ring_len > 4 && ring_off + ring_len <= 0x3000) {	/* tzdbg_log_t: u16 wrap, u16 offset, text */
++		volatile uint16_t *pos = (volatile uint16_t *)(bw_tzd + ring_off);
++		uint32_t len = ring_len - 4, off = pos[1] % len, wrap = pos[0];
++		const volatile char *t = (const volatile char *)(bw_tzd + ring_off + 4);
++		uint32_t want = 1536, start = (off + len - (want < len ? want : len)) % len;
++		out("BLUELINE TZD %s: log wrap %u off %u, last %u bytes:\n", tag, wrap, off, want < len ? want : len);
++		char line[121];
++		uint32_t n = 0;
++		for (uint32_t k = 0, idx = start; k < (want < len ? want : len); k++, idx = (idx + 1) % len) {
++			char ch = t[idx];
++			if (ch == '\n' || n == 120) {
++				line[n] = 0;
++				if (n) {
++					out("BLUELINE TZD log: %s\n", line);
++				}
++				n = 0;
++				if (ch == '\n') {
++					continue;
++				}
++			}
++			if (ch >= 0x20 && ch < 0x7f) {
++				line[n++] = ch;
++			}
++		}
++		line[n] = 0;
++		if (n) {
++			out("BLUELINE TZD log: %s\n", line);
++		}
++	}
++	if (bw_gcc && !ring) {	/* 0290: only in the first panic sample, after the counts (an XPU-protected read would count). QUP wrapper 1 (FP SPI SE15) clocks: vote reg, m_ahb/s_ahb/s7 CBCRs (bit 31 = off) */
++		out("BLUELINE TZD %s: gcc vote 0x5200c %#x, qup1 m_ahb %#x s_ahb %#x se15 %#x\n", tag,
++		    *(volatile uint32_t *)(bw_gcc + 0x5200c), *(volatile uint32_t *)(bw_gcc + 0x1800c),
++		    *(volatile uint32_t *)(bw_gcc + 0x18010), *(volatile uint32_t *)(bw_gcc + 0x18864));
++	}
++}
+ extern int blueline_qmp_send(const char *msg);	/* blueline_wifi.c */
+ extern kern_return_t thread_terminate(thread_t);
+ 
+@@ -531,6 +628,15 @@
+ 	    recovery ? ", reason recovery from now" : "", bw.test ? ", test " : "", bw.test ? test : "");
+ 
+ 	bw.imem = ml_io_map(BLUE_IMEM_PA, 0x1000);
++	if (bw.imem) {	/* 0290 */
++		bw_tzd_pa = *(volatile uint32_t *)(bw.imem + 0x720);
++		printf("BLUELINE TZD: imem+0x720 = %#x\n", bw_tzd_pa);
++		if (bw_tzd_pa >= 0x14000000u && !(bw_tzd_pa & 3)) {	/* system IMEM or DDR */
++			bw_tzd = ml_io_map(bw_tzd_pa & ~0xfffu, 0x4000) + (bw_tzd_pa & 0xfffu);
++		}
++		bw_gcc = ml_io_map(BW_GCC_PA, 0x60000);
++		bw_tzdiag("arm", true, bw_printf);
++	}
+ 	(void)PE_parse_boot_argn("bluewdt_pcsr", &bw_pcsr, sizeof(bw_pcsr));
+ 	for (int c = 0; bw_pcsr && c < 8; c++) {
+ 		bw_dbg[c] = ml_io_map(BW_DBG_PA(c), 0x1000);	/* 0286: mapped only; touched in the panic hook */
+@@ -626,6 +732,9 @@
+ 			}
+ 		}
+ 	}
++	bw_tzdiag("panic", false, bw_log_direct);	/* 0290: two samples 500 ms apart: a climbing cpu0 count = storm */
++	delay(500000);
++	bw_tzdiag("panic+500ms", true, bw_log_direct);
+ 	int error = sweet_log_flush_emergency();
+ 	if (bw_pcsr && !bw_dbg_ok) {
+ 		bw_log_direct("BLUELINE WDT: no PC samples: the debug APB was not confirmed clocked (0288)\n");

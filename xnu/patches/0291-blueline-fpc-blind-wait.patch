@@ -1,0 +1,55 @@
+Blueline FPC: bluefpc_blind=N boot-arg. kern.sweet_fpc_wait then sleeps N ms and reports
+the IRQ as seen without reading gpio121, so sensor-init runs with no normal-world TLMM
+access (with qseeprobe fpc-gpio 1: no poll thread). Bisects the XPU violation (TZ secure
+interrupt 228 on cpu0) behind the cpu0-in-TrustZone hang.
+
+--- a/bsd/dev/blueline_fpc.c
++++ b/bsd/dev/blueline_fpc.c
+@@ -220,7 +220,22 @@
+ SYSCTL_UINT(_kern, OID_AUTO, sweet_fpc_irq, CTLFLAG_RD | CTLFLAG_LOCKED, (uint32_t *)(uintptr_t)&fpc_irqs, 0,
+     "0274 FPC gpio121 interrupts");
+ 
++/* 0291: bluefpc_blind=N: no TLMM reads in the wait and state sysctls; waits sleep N ms and report the IRQ */
+ static int
++fpc_blind(void)
++{
++	static int blind = -1;
++	if (blind < 0) {
++		int v = 0;
++		blind = PE_parse_boot_argn("bluefpc_blind", &v, sizeof(v)) && v > 0 && v < 1000 ? v : 0;
++		if (blind) {
++			printf("BLUE FPC: blind waits of %d ms (no gpio121 reads)\n", blind);
++		}
++	}
++	return blind;
++}
++
++static int
+ sysctl_sweet_fpc_wait SYSCTL_HANDLER_ARGS
+ {
+ #pragma unused(oidp, arg1, arg2)
+@@ -235,6 +250,13 @@
+ 	if (ms < 1 || ms > 60000) {
+ 		return EINVAL;
+ 	}
++	int blind = fpc_blind();
++	if (blind) {
++		delay(blind * 1000);
++		int one = 1;
++		fpc_wait_last = 1;
++		return SYSCTL_OUT(req, &one, sizeof(one));
++	}
+ 	lck_mtx_lock(&fpc_lock);
+ 	fpc_map();
+ 	lck_mtx_unlock(&fpc_lock);
+@@ -277,6 +299,10 @@
+ {
+ #pragma unused(oidp, arg1, arg2)
+ 	char s[200];
++	if (fpc_blind()) {
++		snprintf(s, sizeof(s), "blind (bluefpc_blind): no TLMM reads");
++		return SYSCTL_OUT(req, s, strlen(s) + 1);
++	}
+ 	lck_mtx_lock(&fpc_lock);
+ 	fpc_map();
+ 	if (!fpc_rst || !fpc_irqp) {

@@ -1,0 +1,55 @@
+Blueline pmem: buffers handed to TrustZone are write-combined (Normal non-cacheable,
+physmap alias included) while pmem owns them. A cacheable alias let a clean-line
+eviction or prefetch hit pages QSEE XPU-protects during an app call; TZ took the XPU
+violation (secure int 228) on cpu0 and never returned (fpc32-34, CVE-2024-46689).
+
+--- a/bsd/dev/blueline_pmem.c
++++ b/bsd/dev/blueline_pmem.c
+@@ -300,6 +300,25 @@
+ 	return 0;
+ }
+ 
++/*
++ * 0292: pmem buffers are handed to TrustZone, which XPU-protects some of them while an app call runs. With a
++ * cacheable mapping (and XNU's cacheable physmap alias) a clean line evicted or prefetched during that window is
++ * reported by the XPU as a violation; TZ takes the secure interrupt (228) on cpu0 and never returns (fpc32-34;
++ * CVE-2024-46689, Qualcomm's move of the SDM845 qseecom region off cached CMA). Linux uses an uncached carve-out.
++ * So every page is write-combined (Normal non-cacheable, physmap included) while it belongs to pmem.
++ */
++extern void pmap_set_cache_attributes(ppnum_t, unsigned int);
++
++static void
++pm_set_wimg(vm_offset_t va, vm_size_t size, unsigned int wimg)
++{
++	flush_dcache(va, (unsigned)size, FALSE);
++	for (vm_size_t o = 0; o < size; o += PAGE_SIZE) {
++		pmap_set_cache_attributes(pmap_find_phys(kernel_pmap, (addr64_t)(va + o)), wimg);
++	}
++	flush_dcache(va, (unsigned)size, FALSE);
++}
++
+ static int
+ pm_do_alloc(struct pmem_alloc *a, bool below4g)
+ {
+@@ -329,11 +348,11 @@
+ 		return ENOMEM;
+ 	}
+ 	a->pa = ptoa_64(pn);
+-	flush_dcache(va, (unsigned)size, FALSE);
++	pm_set_wimg(va, size, VM_WIMG_WCOMB);	/* 0292 */
+ 	pm_alloc[slot].va = va;
+ 	pm_alloc[slot].pa = a->pa;
+ 	pm_alloc[slot].size = size;
+-	printf("BLUE PMEM: alloc %llu bytes at %#llx (pid %d)\n", (uint64_t)size, a->pa, proc_selfpid());
++	printf("BLUE PMEM: alloc %llu bytes at %#llx (pid %d, write-combined)\n", (uint64_t)size, a->pa, proc_selfpid());
+ 	return 0;
+ }
+ 
+@@ -352,6 +371,7 @@
+ 		err = ENOENT;
+ 		for (int i = 0; i < PMEM_LIST_MAX; i++) {
+ 			if (pm_alloc[i].va && pm_alloc[i].pa == pa) {
++				pm_set_wimg(pm_alloc[i].va, (vm_size_t)pm_alloc[i].size, VM_WIMG_DEFAULT);	/* 0292 */
+ 				kmem_free(kernel_map, pm_alloc[i].va, (vm_size_t)pm_alloc[i].size);
+ 				pm_alloc[i].va = 0;
+ 				err = 0;

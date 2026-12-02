@@ -1640,6 +1640,178 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   then segment 840's ack reported failure. The controller holds CTS past 100 ms during the unacked segments; the
   timed-out write was cancelled mid-packet. 0264: /dev/bluebt writes wait up to 2 s. mem60: no TX timeout.
 
+**Touch ID groundwork: the FPC TrustZone app loads (fpc1, 0273, 2026-12-01).**
+- Route from ios-redfin (Pixel 5, MIT), which has Touch ID working: its `sweetfpcd` drives the stock FPC TrustZone
+  app through a userland qseecom client. The Pixel 3 vendor image has the same app, `fpctzappfingerprint`
+  (FPC1270 sensor + FPC2050, SW23.3 2018, ELF64), and `cmnlib64`. Pins from Google's sdm845-b1c1-fingerprint.dtsi:
+  reset gpio7, irq gpio121 (both TLMM NORTH). Blobs extracted to work/fw/fpc (not in git).
+- 0273 (`bluepmem=1`): `/dev/pmem` with redfin's ioctl ABI, limited to its own buffers and the QSEE SMC ids.
+  `tools/qsee`: redfin's qseeprobe, plus `load-lib` for TZ_OS_LOAD_SERVICES_IMAGE (0x72000107): SDM845's DT has
+  no commonlib64-loaded-by-uefi, so HLOS loads cmnlib64 (redfin's Pixel 5 does not need this).
+- fpc1: QSEE version 5.0.0 (0x1400000), whitelist feature 0x401000; keymaster64 loaded as app 1 (by the
+  bootloader); cmnlib64 loads (result 0); `fpctzappfingerprint` APP_START succeeds as app id 2. A later lookup
+  by that name says not loaded: the app's registered name differs, or it exited.
+- 0274 (`kern.sweet_fpc`): redfin's FPC GPIO control on gpio7/gpio121 with the same sysctl names; the irq pin's
+  interrupt stays disabled, a thread polls its raw edge latch every 2 ms. qseeprobe `fpc-gpio N`, and leading
+  `QSEE_*=` words as environment (bluesh run passes none).
+- fpc2: reset done (irq line high after reset, as stock). The TA registers as `fingerprint` (qseeprobe maps the
+  file name to it now). get_build_info (g12/1) returns the TA's git hash `575ddab5b91efea67ee1d200fc813ff2`
+  (the 2018 TA puts the string at +0xc; redfin's parser expects +0x14). sensor-init g10/0 and g10/5: TA status
+  0, 85 irq edges during init: the sensor answers the TA over SPI. Unload clean. redfin's command groups
+  (g10 sensor, g12 info) fit this TA.
+- fpc3: sensor-init again OK; get_finger_ids: status 0, no fingers, db id read; finger-detect (HAL capture loop)
+  arms the sensor (wake 23 ms, cmd1 ok) and times out after 3 s with no finger, as expected. Next: a capture,
+  enrol and identify with a finger (`enrol-test`: TA memory only, nothing stored).
+- fpc4 (finger on the sensor): empty DB, set_gid, begin_enrol all status 0; 8 captures (wake 32-878 ms) took the
+  enrol from 7 samples remaining to 0 (status 271/275 per sample, then 0 DONE). end_enrol then refuses (-201) because
+  no gatekeeper HAT was sent (authorize_enrol skipped on purpose), so nothing is stored; ios-redfin sees the same
+  without its hw-auth chain. Sensor capture and the TA's enrol pipeline work. Remaining: HAT chain (gatekeeper TA),
+  identify, then the iOS side (SweetMesa persona, relinked libBKDM1).
+- 0275: read-only RPMB relay (ios-redfin 1191 without its write mode). fpc5/fpc6: RPMB unit 16 MiB (65536 x 256 B),
+  rel_wr_count 32; counter read works (write counter 5264, nonce echoed); writes refused before the device. keymaster:
+  GET_VERSION km 4.0 / TA 4.164, SET_VERSION {0x207,4,5,4,5} (same payload as the stock libkeymasterdeviceutils) status
+  0, no RPMB write; GET_AUTH_TOKEN_KEY status -24. Gatekeeper VERIFY (0x1002, private uid, dummy handle; same layout
+  as the stock HAL, 0xa000 buffer) ends in an SError panic inside the SMC, twice. RPMB counter unchanged.
+- 0276: suspected cause: nothing votes the crypto engine's bus (BCM CE0). Linux qseecom (no-clock-support on
+  SDM845) votes crypto core 0 -> EBI around QSEE calls; /dev/pmem now votes CE0 before the first app call.
+- fpc7: CE0 voted (max level, err 0); same panic. 0277 prints the details: ESR 0xbe000011 (EC 0x2f SError) taken
+  in FlushPoC_DcacheRegion, i.e. pm_smc's flush of every allocation after the call (ios-redfin's pmem has no such
+  flush). 0278 drops it (pread/pwrite already maintain the bytes they touch).
+- fpc9 (0278): no panic. Gatekeeper VERIFY (dummy handle) runs: 4 RPMB listener requests, authenticated reads of
+  blocks 1040-1087 (34 + 14 frames), then a 2-frame authenticated write (the failure record, written before the
+  password is checked), refused by the read-only relay; verify returns -30, RPMB write counter unchanged (5264).
+  So every gatekeeper verify, and with it every enrol HAT, needs RPMB writes.
+- 0279 (owner's go, 2026-12-01, docs/AGENTS.md): `kern.sweet_rpmb=2` relays TrustZone-built authenticated writes
+  only when every frame's range lies in blocks 1040-1087; key programming refused at every mode.
+- fpc10: gatekeeper ENROLL of the private uid 0x7e000001 works (2 x 2-frame writes, handle 58 bytes, SID stored
+  under /var/local/tz/gk); VERIFY writes its 2 records, then returns -24. Write counter 5264 -> 5268.
+- The keymaster TA (read-only copy of keymaster_b, work/fw/km) logs "HMAC Key sharing parameters are not yet done":
+  KM4 signs auth tokens only after the HMAC agreement keystore runs at boot. qseeprobe `km-hmac`: GET 0x20e /
+  COMPUTE 0x20f (libqtikeymaster4 0xf81c / 0xfa48) both return 0. `km-configure` (0x116, OS 150000 / patch
+  202611) returns -38, after which GET_AUTH_TOKEN_KEY and VERIFY return -1000 until reboot.
+- FPC sensor-init (fpc10/11/14): the SMC runs long (60+ FPC IRQs from the sensor reset) and the USB link and live
+  log stop mid-call (fpc10: waitq lock timeout panic); the CE vote is not the cause (fpc14, `bluepmem_ce_kbps=0`).
+  pm_smc held preemption off across every INTERRUPTED resume; 0280 disables it only around each SMC (as Linux).
+- fpc16/fpc17 (0280): sensor-init no longer starves the CPU (491 resumes, 1.3 s), but the phone reset silently
+  mid-call (fpc16 in VERIFY, fpc17 in sensor-init): a preempted call could resume on another core while the first
+  went to PSCI idle. 0281 binds the thread to its CPU for the whole call (preemptible, not migratable).
+- fpc18 (0281): no reset. After `km-hmac`, GET_AUTH_TOKEN_KEY returns its 152-byte blob; gatekeeper VERIFY of the
+  test uid returns a 69-byte password HAT (SID echoed); the FPC chain init_hw_auth (3,5) -> enrol challenge (3,2) ->
+  VERIFY with that challenge -> authorize_enrol (3,3) all return 0. Write counter 5268 -> 5276, every write in
+  blocks 1040-1087. `km-configure` is not needed (it still returns -38 and breaks the auth-token key until reboot).
+  Next: enrol-test with QSEE_AUTH=1 and a finger, so end_enrol stores the template.
+- fpc19 (0281): reset again in the first sensor-init, before the finger step. Recovery's PMIC log: power-off by
+  PS_HOLD (SoC-initiated), not a kernel reboot. Not the sensor rail (vdd_io = PM8998 S4, 1.8 V always-on; the DT
+  node has no clocks) and not deep idle (bluecpu_idle is off). Failures so far: fpc10/11/14/17/19, all early in boot.
+- fpc20 (0282 names the core before each app call; `bluepmem_cpu=N` pins): 10 sensor-inits in a row on one boot all
+  pass (cores 1-7, 0.8-0.9 s, up to 861 resumes), so a boot that gets past the first call is stable.
+- 0283: early boot runs SCM calls of its own (Wi-Fi/ADSP PIL and memory assign, LMh, GPU zap); blueline_scm had a
+  mutex, the GPU zap path and /dev/pmem none. All three now share it (Linux msm: one scm_lock); /dev/pmem holds it
+  for the whole call.
+- fpc21 (0283, 5 boots x 10 sensor-inits): boot a 10/10; boot b passed 5, then panicked in the 6th. The ring log
+  (pulled from UFS) has it: cpu4 timed out on a ticket spinlock held for 3 s by a thread on cpu0, while the FPC SMC
+  ran on cpu5; cpu0 could not be halted, so no backtrace. The watchdog (bluetest=1 sets bluewdt=30) then bit,
+  which TZ does by dropping PS_HOLD: that is the "PS_HOLD power-off" in recovery, so earlier "silent resets" were
+  likely the same panic. fpc10 had the same shape with a waitq lock. 0283 does not fix it.
+- 0284: per-CPU breadcrumbs (last IRQ in/out, last SMC or FPC latch read, with time and thread), printed by the
+  watchdog's panic hook, to name what cpu0 is stuck in.
+- fpc22 (0284): boots a-c 10/10 each; d panicked on the 10th (wait_while_equals32 timeout on cpu5). Breadcrumbs:
+  cpu0's last event was its timer interrupt (intid 19) returning 676 ms before; no interrupt after that, while
+  the FPC SMC kept resuming on cpu7. A CPU that stops taking its own timer is in TZ or stalled on a bus access.
+  Suspect: the FPC TA's QUP SPI in TZ vs the BT driver polling GENI UART6 on the same QUP wrapper 0.
+- 0285: breadcrumbs on BT's register reads/writes.
+- fpc23 (0285): boot a 10/10; b panicked after sensor-init 1 had returned (both SMCs done), in ordinary boot
+  activity. cpu0's last breadcrumb: an IPI returning 5.5 s before; no BT register access anywhere (BT ruled out),
+  no SPI interrupts on cpu0. cpu5 was waiting on a word inside the thread cpu0 had been running.
+- 0286: the panic hook samples the other cores' PCs via CoreSight external debug (EDPCSR + EDVIDSR: Secure or
+  Non-secure, EL), debug blocks at 0x07010000 + n * 0x100000. Secure / prohibited = TrustZone; a kernel PC names
+  the stuck code.
+- fpc24 (0286): boot a hung after 4 sensor-inits with no panic at all: the ring stops, the watchdog bites 30 s
+  later. Nothing spun on a cpu0 lock this time, so nothing panicked.
+- 0287: in hw mode the cross-CPU checker also runs (last CPU); it panics when cpu0 (the pet timer's CPU) took no
+  timer interrupt for 3 s (bluewdt_watch=ms), so the hook always runs.
+- fpc25 (0287): boot a: 7 sensor-inits, then the check fired on cpu7 ("cpu0 took no timer interrupt for 3750
+  ms"); cpu0's last breadcrumb was its own timer interrupt returning 3.3 s earlier. The PC sample never printed:
+  the first CPU-debug read stalled (QDSS clock off).
+- 0288: votes QDSS through AOP QMP (as Linux qcom_aoss) 20 s after arming and checks a debug CIDR before the
+  panic hook may sample.
+- fpc26a: hung in sensor-init 1 at ~12 s, before the 20 s vote (moved to 3 s). fpc27a: hung in sensor-init 4;
+  check fired; every core's debug block answers (CIDR 0xb105900d; cpu0 powered, not halted), but EDDEVID = 0
+  and EDPCSR = 0: no PC sampling in the debug block on these v8.2 cores.
+- 0289: sample PMPCSR in the PMU block (core +0x30000) instead.
+- fpc28a (0289): hung in sensor-init 8. The PMU blocks answer (CIDR ok, PMDEVID 1 = PC sampling present) but
+  PMPCSR reads 0xffffffff (prohibited) on every core, the healthy ones too: non-invasive debug is fused off on this
+  production phone. No external view of cpu0's PC. Next: differential runs (bluepmem_cpu=0 pins the FPC SMCs to cpu0).
+- fpc29a (bluepmem_cpu=0): 8 sensor-inits pass on cpu0, then cpu0's last breadcrumb is *entering* the short second
+  app call (0x70000006) of sensor-init 9; it never came back. So cpu0 hangs inside TrustZone. In the runs with the
+  SMC on other cores cpu0 was in no SMC: it went into the secure world through a secure interrupt (FIQ).
+  Suspect: gpio121. Our latch sets its INTR_CFG to raw status + rising edge (0xe2 -> 0xf6) but keeps the boot
+  target field (7), not Linux's KPSS target (3); the sensor toggles it 60+ times per sensor-init.
+- fpc30a (fpc-gpio 1: no latch, INTR_CFG stays 0xe2): hung in sensor-init 7, same shape. The latch is not it.
+  Idle is plain WFI (bluecpu_idle off). Open: what makes TZ hold cpu0.
+- 0290 dumps TZ's diagnostic area (IMEM+0x720 -> 0x14693000, Linux tz_log.c layout: ver 0x90001, 64 secure
+  interrupts with per-CPU counts) at boot and at panic. fpc32a/fpc33a: between boot and the hang exactly one
+  secure interrupt fired that was not there at boot: int 228 "SPI XPU" (an XPU access violation), on cpu0.
+  Secure SPIs go to cpu0, which is why it is always cpu0. TZ's log ring is empty (production), so the violating
+  address is unknown. The DT reserves TLMM gpio0-3 and 81-84 (FP SPI) for TZ.
+- 0291 bluefpc_blind=N: FPC waits sleep N ms and skip gpio121 reads (no TLMM access during sensor-init).
+- fpc34a (blind=2, fpc-gpio 1): 4 sensor-inits OK, then the same hang with int 228 = 1. Our TLMM access is not
+  the violation. APP_REGION_NOTIFICATION is correctly skipped (ABL passes androidboot.keymaster=1).
+- Cause: pmem buffers (handed to TZ) were cacheable, with a second cacheable alias in XNU's physmap. QSEE
+  XPU-protects buffers during an app call; a clean-line eviction or prefetch then counts as a violation and TZ
+  parks cpu0 (same as CVE-2024-46689; Linux keeps qseecom buffers in an uncached carve-out). Two of the hangs
+  started as the short 22 ms call began, which fits call entry rather than SPI traffic.
+- 0292: pmem pages are write-combined (pmap_set_cache_attributes, physmap included) while pmem owns them,
+  default again before free. fpc35 a-e: 50/50 sensor-inits, no hang (was ~1 in 5). Call times unchanged.
+- fpc36 (no finger): full chain on 0292 — sensor-init, km SET_VERSION + shared HMAC, gatekeeper VERIFY of the
+  test uid (3 RPMB writes, blocks 1040-1043, counter 5276 -> 5279), HAT -> authorize_enrol, begin_enrol; the
+  20 s enrol then timed out cleanly (no finger), DB left empty, TA unloaded. Ready for the finger run.
+- fpc37: no finger (the cue reached the operator only when the step ended: bluesh output is buffered; the
+  live kernel log carries qseeprobe's lines as they happen, so cues now come from there).
+- fpc38 (owner's finger): authorised enrol DONE in 8 touches (status 271 per partial sample, 7 -> 0 remaining),
+  end_enrol finger id assigned, get_finger_ids count 1; identify 2 of 3 MATCH (score 117/156, coverage 61/98),
+  one no-match (-211). Template deleted after the test, DB empty, TA unloaded; 3 RPMB writes (counter 5285).
+  No hang across the run. First Touch ID enrol + match on this port, TrustZone side complete.
+
+**Touch ID iOS side: biometrickitd reaches the TA (ti1, 0293, 2026-12-02).**
+- Pieces: SweetMesa persona (0293, from ios-redfin 1192+), `/arm-io/mesa` ADT node (`mkadt.py --mesa`), sweetfpcd
+  as a launchd job (`fpcd_start` loads cmnlib64 + the FPC TA, km version/HMAC, then execs it), biometrickitd
+  `-module 1` job, MG `touch-id` + `HasMesa` (adding `mesa` makes MG drop the whole cache), the iPhone 8's
+  libBKDM1 relinked out of its cache (`tools/bkdm-relink`).
+- Relink fixes, each found on the phone: dyld read `__objc_imageinfo` from the file mapping before mapping
+  segments (SIGSEGV in `hasSwiftOrObjC`) -> flat file; libobjc stored into the shared region for an image
+  flagged OptimizedByDyld (SIGBUS in `map_images_nolock`) -> flag cleared; relative method lists named their
+  selectors through dyldex's pool in `__EXTRA_OBJC`, which libobjc never uniques. 115 of 155 methods of
+  `BiometricKitXPCServerMesa` were unreachable by SEL (`objccheck`), so `init` ran the superclass's and the
+  daemon never matched AppleBiometricServices (`abs_clients=0`, no errors) -> lists rebuilt as pointer lists.
+- Found by decoding biometrickitd's unified log: `oslog-pull.sh` with the dsc + binary uuidtext files gives the
+  format strings (loadCatacomb / restoreAndSyncTemplates -> 262 while no service was open).
+- ti1 after the fix: biometrickitd opens AppleBiometricServices, catacomb loaded (NoCatacomb forwarded to the TA,
+  empty DB), GetCatacombId / GetIdentitiesList forwarded, ResetSensor -> TA sensor init ok. BiometricKit reports
+  isTouchIDCapable 1, identities 0. GetSensorInfo (53) unsupported, as on redfin. Next: enrol in Settings.
+- ti2 (owner's finger, Settings > Touch ID & Passcode > Add a Fingerprint): EnrollMode forwarded, each touch
+  finger-down + partial sample (status 271) + EnrollContinue; enrolment done with TA finger id assigned; catacomb
+  saved by biometrickitd (55.7 KB user blob + master.cat, committed clean). Later touches match the finger
+  (score 141, update_template after each). First Touch ID enrolment through iOS on this port.
+- ti2 lock screen: the owner's finger unlocks the phone ("SWEET AKS: Touch ID unlocked the keybag"; kern.sweet_mesa_state
+  match_delivered 9, refused 0, bio_unlock 1). Matches are unverified (the TA's HAT is not checked by keymaster), as on
+  redfin. Open: visual glitches on the lock screen (owner report).
+- Bold Text (Settings) crash-loops SpringBoard: CoreUI's `+[CUIShapeEffectStack sharedCIContext]` makes a CIContext,
+  Core Image falls back to EAGL (SpringBoard has no Metal device) and `CI::GLContext::init` calls a NULL entry
+  (as mediaserverd in cam17). Turned off with `prefset com.apple.Accessibility EnhancedTextLegibilityEnabled false`
+  (new tool: sets a preference through cfprefsd as mobile). Fix to try: SpringBoard in bluemetal.procs.
+- SpringBoard restarted with the keybag already unlocked, then a finger match: `_finishUIUnlockFromSource: Mesa`
+  asserts "the new lock screen expects user authentication before unlock can happen" (SBLockScreenManager.m:2275)
+  and SpringBoard aborts. Open.
+- Lock screen: clock/date and widgets sometimes vanish or come out garbled (owner report, before Bold Text). The
+  date label is a 731x79 A008 surface, copied rather than shared by eagl. Captured (ti2 burst, local): date missing
+  or a broken strip, world-clock city labels and widget bars partly drawn, the clock missing in one frame.
+- Experiment (not kept, work/test/eagl-hold-experiment.patch): eagl holds an IOSurface use count on every surface
+  shown through texImageIOSurface, so IOSurfaceIsInUse is true as on an iPhone. Worse: clock, date and widgets
+  became solid rectangles. CoreAnimation's path for an in-use backing store is not one eagl follows yet. Reverted.
+- Storage: root at 499 MiB free ("iPhone storage full"); 340 MiB of old am-0015 surface dumps (var/tmp/surf*,
+  only with NATIVE_METAL_DUMP_DONE) removed -> 1.4 GiB free. New tools `bluedf`, `bluedu DIR [DEPTH]`.
+
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
   kernel QRTR stack a LOC client on port 0x30: Register Events (position, satellites, NMEA, time request, engine and
@@ -1668,6 +1840,19 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
 - gps9 (same kernel, 30 min boot): the same, for ~29 min after the restart: no timeout, no position, no NMEA,
   no SV indications. The engine runs but tracks nothing. Open: RF path (RF card init in low power), engine
   lock, NMEA/constellation config, assistance (XTRA).
+- 0269: LOC Get Engine Lock and Get NMEA Types after registering. gps10: lock 3 (network-initiated only; our
+  sessions are mobile-initiated), NMEA types 0x3f (GGA, RMC, GSV, GSA, VTG, PQXFI). Neither blocks; the session
+  again gives no NMEA at all, not even empty sentences, so the engine seems to run no fix cycles.
+- DIAG again (`bluediag=1` with `bluegnss=1`, gps11-14): the CMD path now works. 0x7c answers the build id
+  (MPSS.AT.4.0.c2.17-00194-SDM845_GEN_PACK), 0x7d 5 (set all F3 masks) and 0x60 (event reports on) answer
+  success. Nothing ever arrives on DATA. Tried without change: DATA/DCI announced again after each DIAG_ID
+  (0270), BUFFERING_TX_MODE on stream 1 plus PERIPHERAL_BUF_DRAIN_IMM as downstream `diagfwd_cntl.c` does,
+  msg and event masks with status ALL_ENABLED (`bluediag=9`, level 0x1f). Our CNTL packets match
+  linux-msm/diag byte for byte. The modem accepts masks and sends nothing; cause not found.
+- 0271: `bluegnss_mode=0` asks DMS for online instead of low power. gps15: every request DEVICE_NOT_READY
+  (0x34), mode stays 5, as in cell4-7 before item 134 and MCFG. Low power is accepted, online is not.
+- 0272: LOC INFORM_CLIENT_REVISION 2 before REG_EVENTS (as the QTI HAL and ios-redfin's sweetlocd). gps16:
+  accepted; engine on after the low-power restart, then no position, NMEA or SV indications in 6 min. No change.
 
 **Bluetooth on by default (mem61, 0265).**
 - 0265: `bluebt` defaults to 5 (/dev/bluebt, the bridge's kernel control and nodes, BT nubs); `bluebt=0` turns it off.

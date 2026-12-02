@@ -320,7 +320,7 @@ def modem_fs(d):
 
 
 def build(qemu=False, cpus=1, seed=None, ufs=False, iphone=None, gpu_fw=None, sqe_fw=None, zap_fw=None,
-          haptic_fw=None, wlan_fw=None, adsp_fw=None, baseband=False, modemfs=None):
+          haptic_fw=None, wlan_fw=None, adsp_fw=None, baseband=False, modemfs=None, mesa=False):
     hw = QEMU if qemu else PHONE
     phandles = iter(range(1, 1 << 16))
 
@@ -439,6 +439,25 @@ def build(qemu=False, cpus=1, seed=None, ufs=False, iphone=None, gpu_fw=None, sq
             'canvas-width': u32(CANVAS[0]),
             'canvas-height': u32(CANVAS[1]),
         }))
+        # --mesa (Touch ID, kernel 0293 sweettouchid=1): /arm-io/mesa, the iPhone 8's sensor node (D20AP
+        # /arm-io/spi3/mesa) as ios-redfin's mkadt.py has it: plain properties only. MobileGestalt's DeviceMesaType
+        # reads mesaType from a child of /arm-io named "mesa"; libBKDM1 matches "biosensor,mesa". Nothing here
+        # drives it (the kernel persona SweetMesa is a separate object); timings copied from D20AP.
+        if mesa:
+            arm_io.children.append(node('mesa', {
+                'compatible': strs('biosensor,mesa'),
+                'device_type': strs('mesa'),
+                'mesaType': u32(1),
+                'dispatch-hid-events': u32(0),
+                'spi-frequency': u32(0x7a1200),
+                'time-between-scans': u32(0x20000),
+                'max-scan-time': u32(0x13333),
+                'scan-timer-reset-time': u32(0x9999),
+                'power-on-delay': u32(7),
+                'power-off-delay': u32(6),
+                'power-on-1v8-3v0-delay': u32(3),
+                'power-off-3v0-1v8-delay': u32(4),
+            }))
         # MobileGestalt HomeButtonType 2: no Home button (gesture UI).
         extra.append(node('buttons', {
             'button-names': strs('volup', 'voldown', 'hold'),
@@ -524,6 +543,8 @@ if __name__ == '__main__':
                          "1080x2160 = the Pixel's own panel (with sweetfb_native=1)")
     ap.add_argument('--baseband', action='store_true',
                     help='with --iphone: add /baseband from that tree (the cellular CommCenter job; kernel bluecell=1)')
+    ap.add_argument('--mesa', action='store_true',
+                    help='/arm-io/mesa, the Touch ID sensor node (kernel 0293, boot-arg sweettouchid=1)')
     ap.add_argument('--dump', action='store_true')
     a = ap.parse_args()
     CANVAS = tuple(int(v) for v in a.canvas.lower().split('x'))
@@ -544,7 +565,7 @@ if __name__ == '__main__':
     modemfs = modem_fs(a.modem_fs) if a.modem_fs else None
     root = build(a.qemu, a.cpus, ufs=a.ufs, iphone=a.iphone, gpu_fw=gpu_fw, sqe_fw=sqe_fw, zap_fw=zap_fw,
                  haptic_fw=haptic_fw, wlan_fw=wlan_fw, adsp_fw=adsp_fw, baseband=a.baseband,
-                 modemfs=modemfs[0] if modemfs else None)
+                 modemfs=modemfs[0] if modemfs else None, mesa=a.mesa)
     blob = serialize(root)
     open(a.out, 'wb').write(blob)
     if a.dump:

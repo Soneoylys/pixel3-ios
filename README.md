@@ -116,6 +116,16 @@ Updated as work lands. The detail is in the [engineering log](https://github.com
   the same rig: 176 mA. Next: a flashed standalone boot (slot A) and a soak test. Later: a suspend
   path (all subsystems voting down, USB off the bus). Still: CommCenter restarting every ~17 s.
 
+**In progress: Touch ID**
+- Done: the stock fingerprint TrustZone app loads and its sensor-init runs 50/50 times (fpc35). The hangs
+  were XPU violations from cached aliases of the buffers handed to TrustZone; they are write-combined now (0292).
+- Done: a real finger enrols in the TrustZone app (authorised by a gatekeeper token) and is matched (fpc38).
+- Done: biometrickitd runs on the iPhone 8's relinked libBKDM1, opens the SweetMesa AppleBiometricServices and
+  reaches the TA through sweetfpcd: catacomb loads, sensor resets, BiometricKit reports Touch ID capable (ti1).
+- Done: a finger enrols in Settings and the template is saved by biometrickitd (ti2).
+- Done: the finger unlocks the phone from the lock screen (ti2).
+- Open: lock-screen visual glitches; matches not yet verified by keymaster.
+
 **In progress: camera into iOS**
 - Done: capture servers on, the plug-in loads in mediaserverd, Core Image's Metal kernels compile (am-0006),
   AVFoundation lists the back camera with CMCapture's named formats.
@@ -263,7 +273,8 @@ This builds directly on other people's work:
   registration name.
 - [ios-redfin](https://github.com/DenialOfGravity/ios-redfin) (Pixel 5, MIT): the bluetoothd transport
   (kernel control, nubs, Skywalk privileges; 0257), the BlueTool stand-in (`tools/bt/bluetool.c`) and the HCI
-  compatibility rules in `btup --bridge`.
+  compatibility rules in `btup --bridge`; the QSEE client `tools/qsee` (qseeprobe, from `phone/qsee`) and the
+  `/dev/pmem` ioctl ABI (0273).
 - Linux (`gcc-sdm845.c`, `gpi.c`, `i2c-qcom-geni.c`, `cmd-db.c`, `rpmh-rsc.c`, `arm-smmu-qcom.c`, ath10k) and
   Google's Pixel 3 FTM5 driver, used as hardware references.
 
