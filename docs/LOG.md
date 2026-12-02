@@ -2301,3 +2301,24 @@ Firmware: `slpi.mdt` + 24 segments from the vendor image (`work/fw/slpi`, ADT no
   pressure: clients but no rate asked yet (no app using CoreMotion). Not yet seen: a rotation (needs the phone
   turned by hand) and the backlight following the ALS (kmsg wraps; recheck with a lit room).
 
+## 2026-12-03: lock-screen glitches, first measurements (lk1-lk4)
+
+`tools/lockburst.py` (snap bursts, frames that differ) plus a wake helper (power press, snap 2.5 s later; the lock
+screen sleeps after a few seconds, and taps do not keep it on). Note: this root has no `/bin/sleep`;
+`bluesh run /bin/sleep N` fails at once, so earlier probes that "waited" that way did not wait.
+- **Three different symptoms, not one.** (1) Some boots show no clock, date or widgets at all, only a pale
+  rectangle top left (lk2, lk3, lk4 first boot); (2) after a backboardd restart the clock first reads 9:41
+  (PosterBoard's placeholder, a poster snapshot), then the real time; (3) steady state: the world-clock widget's
+  secondary labels (TOK, SYD, the -2 offset, the right-hand column) are missing, but they **are** drawn during
+  the wake fade-in (frame 0 of lk1), when CoreAnimation renders the content as an opacity group (eagl's group
+  path) rather than straight into the framebuffer with framebuffer fetch.
+- No static flicker: 30 lit snaps of one wake were identical; the glitches are stable per wake.
+- A/B single boots (`glfetch=0`: red wallpaper, nothing on it; `glenv=FD_MESA_DEBUG=sysmem`: nothing drawn) are
+  **not conclusive**: lk4 (baseline + `glcensus=1`) had the same empty screen, so (1) varies between boots.
+  Chlorophyll's sysmem-for-fetch fix is therefore not shown to help here.
+- `glcensus=1` (lk4): only functions 61 (edr) and 66 (lub) are skipped, once per frame each (display-level);
+  every vcm (45, vibrancy over what is behind) and c4p (20, colour to alpha mask) draw is drawn by eagl's
+  programs. First vcm: full screen, matrix rows ending in Rec. 709 luminance to alpha, bias 0.
+- Next: several baseline boots to put a rate on (1); for (3), trace the vcm draws of the widget in the steady
+  state against the fade (texture ids, mask sizes, blend state) to see why those labels end up transparent.
+
