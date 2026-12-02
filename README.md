@@ -122,7 +122,8 @@ Updated as work lands. The detail is in the [engineering log](https://github.com
 - Done: a real finger enrols in the TrustZone app (authorised by a gatekeeper token) and is matched (fpc38).
 - Done: biometrickitd runs on the iPhone 8's relinked libBKDM1, opens the SweetMesa AppleBiometricServices and
   reaches the TA through sweetfpcd: catacomb loads, sensor resets, BiometricKit reports Touch ID capable (ti1).
-- Next: enrol in Settings, then unlock from the lock screen.
+- Done: a finger enrols in Settings and the template is saved by biometrickitd (ti2).
+- Next: unlock from the lock screen.
 
 **In progress: camera into iOS**
 - Done: capture servers on, the plug-in loads in mediaserverd, Core Image's Metal kernels compile (am-0006),

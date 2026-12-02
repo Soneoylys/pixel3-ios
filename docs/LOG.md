@@ -1789,6 +1789,10 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
 - ti1 after the fix: biometrickitd opens AppleBiometricServices, catacomb loaded (NoCatacomb forwarded to the TA,
   empty DB), GetCatacombId / GetIdentitiesList forwarded, ResetSensor -> TA sensor init ok. BiometricKit reports
   isTouchIDCapable 1, identities 0. GetSensorInfo (53) unsupported, as on redfin. Next: enrol in Settings.
+- ti2 (owner's finger, Settings > Touch ID & Passcode > Add a Fingerprint): EnrollMode forwarded, each touch
+  finger-down + partial sample (status 271) + EnrollContinue; enrolment done with TA finger id assigned; catacomb
+  saved by biometrickitd (55.7 KB user blob + master.cat, committed clean). Later touches match the finger
+  (score 141, update_template after each). First Touch ID enrolment through iOS on this port.
 
 **GNSS over QMI LOC (gps1-2, 0266).**
 - The modem announces LOC (service 16 v2) when it runs (`bluewifi=6 bluewifi_step=4`). 0266 (`bluegnss=1`) makes the
