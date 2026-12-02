@@ -2278,4 +2278,16 @@ Firmware: `slpi.mdt` + 24 segments from the vendor image (`work/fw/slpi`, ADT no
   written, so probably a watchdog bite). launchd restarts fastrpcd as designed, but the kernel has no SSR, so the
   SLPI stays down. The interrupts are on apps-TLMM GPIOs (BMI160 117/118, TMD2725 120, SX932x 132; Linux
   sdm845 gives them no special function); our kernel touches only 121 (FPC) and 125 (touch).
+- sl10/sl11: the `sar.cc` fatal also happens without any SX932x JSON: `sar.cc` is CHRE's utility file, and the
+  user PD `sensor_process` (CHRE, ASH) dies about 10 s after attach; root-PD sensors keep working until a stream
+  wakes something in the dead PD (sl10: accel at +45 s gave 84 samples, then the root died). CHRE's SEE helper
+  (AOSP `SeeHelper::init`) waits on `remote_proc_state` and `resampler`; sl11: `resampler` and the ASH_CAL sensors
+  published, **`remote_proc_state` never did**. That SEE sensor waits on an AP SMP2P entry: downstream
+  `smp2p_sleepstate.c` (crosshatch 4.9) makes outbound entry **"sleepstate"** to pid 3 and sets bit 12
+  (`PROC_AWAKE_ID`) at probe. 0294 now adds it to item 430 next to `master-kernel`.
+- **sl12 (that kernel, full vendor tree incl. SAR): all six sensors stream, SLPI stays up.** `remote_proc_state`
+  published; no PD death (fastrpcd ran from boot without a reset). `sensd --stream` 4 s each: accel 191 samples
+  (orientation 5, face up), gyro 191 (~0.003 rad/s at rest), ambient_light 38 (0 lux: dark desk, to recheck), prox
+  182, mag 198, pressure 19 (100.64 kPa); accel again 30 s later, 10 s: 493 samples. `sar` still not published
+  (no effect seen). Next: wire to CoreMotion / HID (rotation, auto-brightness).
 

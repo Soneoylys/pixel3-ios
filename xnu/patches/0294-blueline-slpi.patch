@@ -2,7 +2,6 @@ pixel3 0294: the SLPI (sensor low-power island): PAS boot, GLINK dsps edge, QRTR
 /dev/blueline-qrtr (ios-redfin 0956 ABI) and /dev/blueline-fastrpc (0950 ABI, physical buffers from a 4 MiB heap
 hyp-assigned to HLOS/MSS/SSC/ADSP as Linux sdm845 fastrpc); boot-arg bluesns=1|2; kern.blue_slpi (with the
 last crash reason), kern.blue_slpi_services, kern.blue_socinfo.
-
 diff -ruN a/bsd/conf/files b/bsd/conf/files
 --- a/bsd/conf/files	2026-12-02 22:28:44
 +++ b/bsd/conf/files	2026-12-02 22:28:44
@@ -68,8 +67,8 @@ diff -ruN a/bsd/dev/blueline_pmem.c b/bsd/dev/blueline_pmem.c
  				pm_alloc[i].va = 0;
 diff -ruN a/bsd/dev/blueline_slpi.c b/bsd/dev/blueline_slpi.c
 --- a/bsd/dev/blueline_slpi.c	1970-01-01 10:00:00
-+++ b/bsd/dev/blueline_slpi.c	2026-12-02 23:14:35
-@@ -0,0 +1,2169 @@
++++ b/bsd/dev/blueline_slpi.c	2026-12-03 00:49:12
+@@ -0,0 +1,2187 @@
 +/*
 + * Pixel 3 (blueline): the SLPI, the sensor low-power island (patch 0294). Off unless bluesns=N.
 + *
@@ -363,7 +362,25 @@ diff -ruN a/bsd/dev/blueline_slpi.c b/bsd/dev/blueline_slpi.c
 +	wr(sl.apcs + APCS_IPC, 1u << bit);
 +}
 +
-+/* Our SMP2P item 430, "master-kernel" (its bit 0 asks the SLPI to stop; never set here). */
++/*
++ * Our SMP2P item 430: entry 0 "master-kernel" (its bit 0 asks the SLPI to stop; never set here) and entry 1
++ * "sleepstate", bit 12 = the AP is awake (downstream smp2p_sleepstate.c, PROC_AWAKE_ID; set at probe, cleared
++ * only on suspend, which this port does not do). SEE's remote_proc_state sensor waits for it, and CHRE's SEE
++ * helper waits for remote_proc_state ("chre_utils fatal" in sensor_process when it never comes).
++ */
++#define SMP2P_AWAKE		(1u << 12)
++
++static void
++smp2p_entry_name(vm_offset_t e, const char *name)
++{
++	char n[16] = { 0 };
++	strlcpy(n, name, sizeof(n));
++	for (int i = 0; i < 16; i += 4) {
++		wr(e + (uint32_t)i, (uint32_t)(uint8_t)n[i] | (uint32_t)(uint8_t)n[i + 1] << 8 |
++		    (uint32_t)(uint8_t)n[i + 2] << 16 | (uint32_t)(uint8_t)n[i + 3] << 24);
++	}
++}
++
 +static bool
 +smp2p_create(void)
 +{
@@ -374,20 +391,20 @@ diff -ruN a/bsd/dev/blueline_slpi.c b/bsd/dev/blueline_slpi.c
 +	}
 +	vm_offset_t o = sl.smem + off;
 +	if (rd(o) != SMP2P_MAGIC) {
-+		static const char name[16] = "master-kernel";
 +		wr(o + 8, 0u | (SMEM_HOST_SLPI << 16));		/* local pid 0, remote pid 3 */
-+		wr(o + 12, SMP2P_ENTRIES | (1u << 16));
++		wr(o + 12, SMP2P_ENTRIES | (2u << 16));
 +		wr(o + 16, 0);
-+		for (int i = 0; i < 16; i += 4) {
-+			wr(o + 20 + (uint32_t)i, (uint32_t)(uint8_t)name[i] | (uint32_t)(uint8_t)name[i + 1] << 8 |
-+			    (uint32_t)(uint8_t)name[i + 2] << 16 | (uint32_t)(uint8_t)name[i + 3] << 24);
-+		}
++		smp2p_entry_name(o + 20, "master-kernel");
 +		wr(o + 36, 0);
++		smp2p_entry_name(o + 40, "sleepstate");
++		wr(o + 56, SMP2P_AWAKE);
 +		wr(o, SMP2P_MAGIC);
 +		__asm__ volatile ("dsb sy" ::: "memory");
 +		wr(o + 4, 1u | (1u << 8));			/* version 1; features: SSR ack */
 +	}
 +	sl.out_off = off;
++	printf("BLUE SNS: SMP2P %u: master-kernel %#x, sleepstate %#x (%u entries)\n", SMP2P_OUT, rd(o + 36),
++	    rd(o + 56), rd(o + 12) >> 16);
 +	kick(IPC_SLPI_SMP2P);
 +	return true;
 +}
