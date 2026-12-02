@@ -2290,4 +2290,8 @@ Firmware: `slpi.mdt` + 24 segments from the vendor image (`work/fw/slpi`, ADT no
   (orientation 5, face up), gyro 191 (~0.003 rad/s at rest), ambient_light 38 (0 lux: dark desk, to recheck), prox
   182, mag 198, pressure 19 (100.64 kPa); accel again 30 s later, 10 s: 493 samples. `sar` still not published
   (no effect seen). Next: wire to CoreMotion / HID (rotation, auto-brightness).
+- 0295/0296 (from ios-redfin 0971/0972, MIT): sensor HID services (accel, gyro, ALS, prox, compass, pressure,
+  orientation; Apple vendor page 0xff00 usages) and `/dev/redwood-motion`, which sensd `--daemon` feeds.
+  Changes: off unless `sweetmotion=MASK` (redfin defaulted to 0x77), init next to `blueline_slpi_start`.
+  `tools/sensors/launchd-add.py --sensd` adds redfin's sensd job. Not yet run on the phone.
 
