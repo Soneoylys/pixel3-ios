@@ -2266,4 +2266,11 @@ Firmware: `slpi.mdt` + 24 segments from the vendor image (`work/fw/slpi`, ADT no
   gyro_cal / mag_cal (Google), sensor_temperature, motion_detect published; **`sar` never published**, although
   every `sx932x_0*` registry item was served (I2C bus 1, 0x28, polled every 250 ms). Stock DT: no apps-side pin
   or rail for it (GPIO 132 in the overlays is the p9221 wireless-charger interrupt of an older board id).
+- sl8 (diagnostic: registry without the `sx932x` JSONs, `HEXAGON_SKIP=sx932x`, tree `hexagon-nosar`; with no SLPI
+  there is no SAR back-off either, so this lowers nothing): no `sar.cc` fatal. **First samples:**
+  `sensd --stream accel` 19 samples, about (0.57, 0.67, 9.79) m/s^2 flat on the desk, orientation 5 (face up).
+  fastrpcd's connection reset 8 s after attach (the sensor user PD restarted: the crash text became
+  "SFR Init: wdog or kernel error suspected."); fastrpcd exited for launchd, but no job restarted it, and the
+  later streams got no answer. Now `tools/sensors/launchd-add.py` adds a KeepAlive fastrpcd job to the test
+  launchd.plist (ios-redfin's org.iosonpixel.fastrpcd).
 
