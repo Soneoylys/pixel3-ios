@@ -11,6 +11,9 @@ on:
       kernel_config:
         description: RELEASE / DEVELOPMENT / DEBUG
         default: DEVELOPMENT
+      kernel_run:
+        description: Reuse the Darwin 22 kernel from this comparison run ID
+        default: ""
       userdata_run:
         description: Reuse checked userdata and D22AP input from this comparison run ID
         default: ""
@@ -22,7 +25,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: xnu-${{ github.ref }}-${{ inputs.userdata_run || 'full' }}
+  group: xnu-${{ github.ref }}-${{ inputs.kernel_run || 'build' }}-${{ inputs.userdata_run || 'full' }}
   cancel-in-progress: true
 
 env:
@@ -52,6 +55,7 @@ env:
 
 jobs:
   build:
+    if: inputs.kernel_run == ''
     name: Build the upstream Darwin 22 kernel
     runs-on: macos-15-intel
     timeout-minutes: 120
@@ -249,8 +253,47 @@ jobs:
             "$raw" 16g
 
           test -s "$raw"
-          shasum -a 256 "$raw" | tee "$work/root.sha256"
           ls -lh "$raw"
+
+      - name: Prepare first-boot migration and verify HFS+
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/ios16-root"
+          raw="$work/ios16-userdata.raw"
+          mnt="$work/root-migrate"
+          donor="$work/donor-os"
+          mkdir -p "$mnt" "$donor"
+
+          root_dev=
+          donor_dev=
+          cleanup() {
+            if [ -n "$root_dev" ]; then hdiutil detach -quiet "$root_dev" || true; fi
+            if [ -n "$donor_dev" ]; then hdiutil detach -quiet "$donor_dev" || true; fi
+          }
+          trap cleanup EXIT
+          donor_dev=$(hdiutil attach -readonly -nobrowse -owners on \
+            -mountpoint "$donor" "$work/087-86698-044.dmg" | awk 'NR==1{print $1}')
+          root_dev=$(hdiutil attach -nobrowse -owners on \
+            -imagekey diskimage-class=CRawDiskImage -mountpoint "$mnt" "$raw" |
+            awk 'NR==1{print $1}')
+          test -n "$donor_dev"
+          test -n "$root_dev"
+          sudo python3 tools/migration-reset.py "$mnt"
+          sudo python3 tools/launchd-restore.py "$mnt" \
+            "$donor/System/Library/xpc/launchd.plist" com.apple.mobileassetd
+
+          # mkiosroot.sh already copied the pristine staged apps from this IPSW.
+          staged="$mnt/private/var/staged_system_apps"
+          test -d "$staged"
+          sudo chown -R 501:501 "$staged"
+          sync
+          sudo umount "$mnt"
+          sudo fsck_hfs -fn "$root_dev"
+          hdiutil detach -quiet "$root_dev"
+          root_dev=
+          hdiutil detach -quiet "$donor_dev"
+          donor_dev=
+          shasum -a 256 "$raw" | tee "$work/root.sha256"
 
       - name: Verify assembled root before packing
         run: |
@@ -278,6 +321,30 @@ jobs:
           test -x "$mnt/System/Library/CoreServices/SpringBoard.app/SpringBoard"
           dsc=System/Library/Caches/com.apple.dyld
           test "$mnt/$dsc/dyld_shared_cache_arm64" -ef "$mnt/private/preboot/Cryptexes/OS/$dsc/dyld_shared_cache_arm64"
+
+          sudo python3 - "$mnt" <<'PY'
+          import plistlib
+          from pathlib import Path
+          import sys
+
+          root = Path(sys.argv[1])
+          var = root / "private/var"
+          sentinel = var / "datamigrator/migrate"
+          assert sentinel.is_file(), "missing first-boot migration sentinel"
+          assert (sentinel.stat().st_uid, sentinel.stat().st_gid) == (501, 501)
+          prefs = var / "mobile/Library/Preferences/com.apple.migration.plist"
+          completed = {"LastSystemVersion", "DMUserDataDisposition", "DMLastMigrationResults"}
+          assert completed.isdisjoint(plistlib.loads(prefs.read_bytes())), "pre-seeded migration state"
+          staged = var / "staged_system_apps"
+          apps = [app for app in staged.glob("*.app") if app.is_dir()]
+          assert len(apps) == 32, f"expected 32 staged apps, got {len(apps)}"
+          for app in [staged, *apps]:
+              assert (app.stat().st_uid, app.stat().st_gid) == (501, 501), app
+          launchd = root / "System/Library/xpc/launchd.plist"
+          jobs = plistlib.loads(launchd.read_bytes())["LaunchDaemons"]
+          assert any(job.get("Label") == "com.apple.mobileassetd" for job in jobs.values())
+          print("first boot: migration enabled, 32 staged apps, mobileassetd present")
+          PY
 
           cp "$work/Firmware/all_flash/DeviceTree.d22ap.im4p" "$work/out/DeviceTree.d22ap.im4p"
           echo "assembled root: 16.7.16/20H392, OS and App cryptexes present"
@@ -368,7 +435,8 @@ jobs:
     runs-on: macos-15-intel
     needs: [build, root]
     if: >-
-      always() && needs.build.result == 'success' &&
+      always() &&
+      (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.kernel_run != '')) &&
       (needs.root.result == 'success' || (needs.root.result == 'skipped' && inputs.userdata_run != ''))
     timeout-minutes: 60
     env:
@@ -376,16 +444,24 @@ jobs:
       UNIXNU_SHA: "d4951ff90c00ad37cc6ba92c92354259f47360c1"
       STOCK_BOOT_SHA256: "5c1ce19e814e2f198baa877a7351306079272fe67e13404e31f3bab213bb506e"
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      BOOT_ARGS: "debug=0xc serial=3 cpus=8 keepsyms=1 rd=ufsroot0 ignition_level=1 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 launchd_unsecure_cache=1 blueui=0 bluesnd=0 bluebt=0"
+      BOOT_ARGS: "debug=0xc serial=3 cpus=8 keepsyms=1 rd=ufsroot0 ignition_level=1 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 launchd_unsecure_cache=1 blueui=0 bluesnd=0 bluebt=0 sweetfb_hz=30 sweetfb_noconsole=1"
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
       - uses: actions/download-artifact@v4
+        if: inputs.kernel_run == ''
         with:
           name: xnu-kernel
           path: "${{ runner.temp }}/ios16-boot/xnu"
+      - uses: actions/download-artifact@v4
+        if: inputs.kernel_run != ''
+        with:
+          name: xnu-kernel
+          path: "${{ runner.temp }}/ios16-boot/xnu"
+          run-id: ${{ inputs.kernel_run }}
+          github-token: ${{ github.token }}
 
       - uses: actions/download-artifact@v4
         if: inputs.userdata_run == ''
