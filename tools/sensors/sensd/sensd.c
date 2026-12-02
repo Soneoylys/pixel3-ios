@@ -214,6 +214,8 @@ static void print_motion_status(void)
 	}
 }
 
+static const char *opt_lookup;	/* --lookup (with --list) */
+
 static int cmd_list(void)
 {
 	const char *svcs = rqrtr_services();
@@ -236,6 +238,22 @@ static int cmd_list(void)
 		found++;
 		if (sensor_get_attrs(&env, &s))
 			printf("sensd: %s: no attributes\n", s.k->alias);
+		sensor_print_attrs(&s);
+	}
+	/* --lookup TYPE[,TYPE...]: any other SEE data type (sar, sensor_temperature, ...), SUID and attributes only */
+	for (const char *t = opt_lookup; t && *t;) {
+		char name[64];
+		size_t n = strcspn(t, ",");
+		snprintf(name, sizeof(name), "%.*s", (int)(n < sizeof(name) ? n : sizeof(name) - 1), t);
+		t += n + (t[n] == ',');
+		struct sensor_kind k = { name, name, 0, -1, 1, 0 };
+		struct sensor s;
+		sensor_init(&s, &k, fd, node, port);
+		if (sensor_lookup(&env, &s))
+			continue;
+		found++;
+		if (sensor_get_attrs(&env, &s))
+			printf("sensd: %s: no attributes\n", name);
 		sensor_print_attrs(&s);
 	}
 	close(fd);
@@ -484,7 +502,7 @@ static int cmd_daemon(void)
 
 static void usage(void)
 {
-	printf("usage: sensd --list | --stream NAME [HZ] | --all | --daemon  [--dump] [--secs N] [--no-motion]\n"
+	printf("usage: sensd --list [--lookup TYPE,...] | --stream NAME [HZ] | --all | --daemon  [--dump] [--secs N] [--no-motion]\n"
 	    "       [--no-orient] [--no-follow] [--orient-inject [TYPE]] [--node N --port P] [--qrtr-fd FD]\n"
 	    "       sensd --orient-set N [TYPE] [--secs S]\n"
 	    "NAME: accel gyro als prox compass pressure (or ambient_light proximity mag)\n");
@@ -510,6 +528,8 @@ int main(int argc, char **argv)
 			opt.verbose = 1;
 		else if (!strcmp(a, "--secs") && i + 1 < argc)
 			opt.secs = atoi(argv[++i]);
+		else if (!strcmp(a, "--lookup") && i + 1 < argc)
+			opt_lookup = argv[++i];
 		else if (!strcmp(a, "--no-motion"))
 			motion = 0;
 		else if (!strcmp(a, "--no-orient"))

@@ -2260,4 +2260,10 @@ Firmware: `slpi.mdt` + 24 segments from the vendor image (`work/fw/slpi`, ADT no
   RX_DONE_REUSE costs the SLPI one intent for good; qcom_glink_tx waits for room. (2) READ_NOTIF rang the
   doorbell before advancing our RX tail. Now: wait up to 1 s for room, advance then kick; counters in
   `kern.blue_slpi` (glink_tx_waits, drops, read_notifs). sl6 tests it.
+- sl6 (GLINK fixes; counters stayed 0: TX never full, no READ_NOTIF, so not what changed): `sensd --list` inside
+  the window found **BMI160 accel + gyro, TMD2725 ambient_light + proximity, LIS2MDL mag, BMP380 pressure**;
+  the SLPI still died 10 s after attach (same `sar.cc` fatal). sl7 (`sensd --lookup`, new): ASH_CAL accel_cal /
+  gyro_cal / mag_cal (Google), sensor_temperature, motion_detect published; **`sar` never published**, although
+  every `sx932x_0*` registry item was served (I2C bus 1, 0x28, polled every 250 ms). Stock DT: no apps-side pin
+  or rail for it (GPIO 132 in the overlays is the p9221 wireless-charger interrupt of an older board id).
 
