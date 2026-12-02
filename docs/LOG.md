@@ -1804,7 +1804,11 @@ in-process as the server). Open: the 19-frame start, flush at the end, HEVC/720p
   asserts "the new lock screen expects user authentication before unlock can happen" (SBLockScreenManager.m:2275)
   and SpringBoard aborts. Open.
 - Lock screen: clock/date and widgets sometimes vanish or come out garbled (owner report, before Bold Text). The
-  date label is a 731x79 A008 surface, copied rather than shared by eagl. Not yet captured.
+  date label is a 731x79 A008 surface, copied rather than shared by eagl. Captured (ti2 burst, local): date missing
+  or a broken strip, world-clock city labels and widget bars partly drawn, the clock missing in one frame.
+- Experiment (not kept, work/test/eagl-hold-experiment.patch): eagl holds an IOSurface use count on every surface
+  shown through texImageIOSurface, so IOSurfaceIsInUse is true as on an iPhone. Worse: clock, date and widgets
+  became solid rectangles. CoreAnimation's path for an in-use backing store is not one eagl follows yet. Reverted.
 - Storage: root at 499 MiB free ("iPhone storage full"); 340 MiB of old am-0015 surface dumps (var/tmp/surf*,
   only with NATIVE_METAL_DUMP_DONE) removed -> 1.4 GiB free. New tools `bluedf`, `bluedu DIR [DEPTH]`.
 
