@@ -267,17 +267,19 @@ jobs:
           root_dev=
           donor_dev=
           cleanup() {
-            if [ -n "$root_dev" ]; then hdiutil detach -quiet "$root_dev" || true; fi
-            if [ -n "$donor_dev" ]; then hdiutil detach -quiet "$donor_dev" || true; fi
+            if [ -n "$root_dev" ]; then sudo hdiutil detach -quiet "$root_dev" || true; fi
+            if [ -n "$donor_dev" ]; then sudo hdiutil detach -quiet "$donor_dev" || true; fi
           }
           trap cleanup EXIT
-          donor_dev=$(hdiutil attach -readonly -nobrowse -owners on \
+          echo "Attaching the 20H392 donor read-only"
+          donor_dev=$(sudo hdiutil attach -readonly -nobrowse -owners on \
             -mountpoint "$donor" "$work/087-86698-044.dmg" | awk 'NR==1{print $1}')
-          root_dev=$(hdiutil attach -nobrowse -owners on \
-            -imagekey diskimage-class=CRawDiskImage -mountpoint "$mnt" "$raw" |
-            awk 'NR==1{print $1}')
           test -n "$donor_dev"
+          echo "Attaching the HFS+ image for migration setup"
+          root_dev=$(sudo hdiutil attach -nomount \
+            -imagekey diskimage-class=CRawDiskImage "$raw" | awk 'NR==1{print $1}')
           test -n "$root_dev"
+          sudo mount -t hfs "$root_dev" "$mnt"
           sudo python3 tools/migration-reset.py "$mnt"
           sudo python3 tools/launchd-restore.py "$mnt" \
             "$donor/System/Library/xpc/launchd.plist" com.apple.mobileassetd
@@ -289,9 +291,9 @@ jobs:
           sync
           sudo umount "$mnt"
           sudo fsck_hfs -fn "$root_dev"
-          hdiutil detach -quiet "$root_dev"
+          sudo hdiutil detach -quiet "$root_dev"
           root_dev=
-          hdiutil detach -quiet "$donor_dev"
+          sudo hdiutil detach -quiet "$donor_dev"
           donor_dev=
           shasum -a 256 "$raw" | tee "$work/root.sha256"
 
