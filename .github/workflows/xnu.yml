@@ -8,6 +8,9 @@ name: xnu
 on:
   workflow_dispatch:
     inputs:
+      darwin_bytes:
+        description: Size of the existing darwin partition in bytes; build the hardware profile there
+        default: ""
       kernel_config:
         description: RELEASE / DEVELOPMENT / DEBUG
         default: DEVELOPMENT
@@ -25,7 +28,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: xnu-${{ github.ref }}-${{ inputs.kernel_run || 'build' }}-${{ inputs.userdata_run || 'full' }}
+  group: xnu-${{ github.ref }}-${{ inputs.kernel_run || 'build' }}-${{ inputs.userdata_run || inputs.darwin_bytes || 'full' }}
   cancel-in-progress: true
 
 env:
@@ -158,20 +161,60 @@ jobs:
           name: xnu-build-log
           path: build.log
 
+  hardware:
+    if: inputs.darwin_bytes != '' && inputs.userdata_run == ''
+    uses: ./.github/workflows/ios16-hardware.yml
+
   root:
-    if: inputs.userdata_run == ''
-    name: Assemble original iOS 16.7.16 userdata
+    needs: hardware
+    if: >-
+      always() && inputs.userdata_run == '' &&
+      (needs.hardware.result == 'success' ||
+       (needs.hardware.result == 'skipped' && inputs.darwin_bytes == ''))
+    name: Assemble iOS 16.7.16 on ${{ inputs.darwin_bytes != '' && 'darwin' || 'userdata' }}
     runs-on: macos-15-intel
-    timeout-minutes: 75
+    timeout-minutes: 120
     permissions:
       contents: read
     env:
+      DARWIN_BYTES: ${{ inputs.darwin_bytes }}
       IPSW_URL: "https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77006/1158E502-D76D-4226-AA06-ED5E30CD1111/iPhone10,3,iPhone10,6_16.7.16_20H392_Restore.ipsw"
       IPSW_SHA256: "ece1194f7e233e9109c5790a8d23a4564a10a254e15ec5b09978a343265568fb"
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Set the root image geometry
+        run: |
+          set -euo pipefail
+          if [ -n "$DARWIN_BYTES" ]; then
+            python3 - <<'PY'
+          import os
+          import re
+
+          raw = os.environ["DARWIN_BYTES"]
+          if not re.fullmatch(r"[0-9]{1,12}", raw):
+              raise SystemExit("darwin_bytes must be a decimal byte count")
+          capacity = int(raw)
+          if not (16 << 30) <= capacity <= (128 << 30) or capacity % 4096:
+              raise SystemExit("darwin_bytes must be a 4096-byte-aligned Pixel 3 partition size")
+          # The kernel uses the partition tail for the log, screen capture and file staging.
+          reserved = (65536 + 32768 + 1025) * 4096
+          size = capacity - reserved
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              env.write(f"ROOT_IMAGE_NAME=darwin.img\nROOT_IMAGE_SIZE={size}\n")
+          print(f"darwin capacity {capacity}, HFS+ image {size}, reserved {reserved} bytes")
+          PY
+          else
+            printf 'ROOT_IMAGE_NAME=userdata.img\nROOT_IMAGE_SIZE=16g\n' >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/download-artifact@v4
+        if: inputs.darwin_bytes != ''
+        with:
+          name: ios16-hardware
+          path: "${{ runner.temp }}/ios16-hardware"
 
       - name: Fetch and verify the pinned 20H392 IPSW
         run: |
@@ -193,6 +236,9 @@ jobs:
               087-86698-044.dmg 087-86593-047.dmg 087-86715-047.dmg \
               Firmware/all_flash/DeviceTree.d22ap.im4p
           )
+          if [ -n "$DARWIN_BYTES" ]; then
+            python3 .github/scripts/ios16-baseband.py "$ipsw" "$work/baseband"
+          fi
           rm "$ipsw"
           for f in BuildManifest.plist 087-86698-044.dmg 087-86593-047.dmg \
                    087-86715-047.dmg Firmware/all_flash/DeviceTree.d22ap.im4p; do
@@ -246,13 +292,24 @@ jobs:
           work="$RUNNER_TEMP/ios16-root"
           raw="$work/ios16-userdata.raw"
 
+          if [ -n "$DARWIN_BYTES" ]; then
+            assets="$RUNNER_TEMP/ios16-hardware"
+            mkdir -p work/fw
+            ln -s "$assets/vendor/bt" work/fw/bt
+            ln -s "$assets/binaries" tools/bt/out
+            ln -s "$assets/binaries" audio/redwood-hal/out
+          fi
+
           sudo tools/mkiosroot.sh \
             "$work/087-86698-044.dmg" \
             "$work/087-86593-047.dmg" \
             "$work/087-86715-047.dmg" \
-            "$raw" 16g
+            "$raw" "$ROOT_IMAGE_SIZE"
 
           test -s "$raw"
+          if [ -n "$DARWIN_BYTES" ]; then
+            test "$(stat -f %z "$raw")" = "$ROOT_IMAGE_SIZE"
+          fi
           ls -lh "$raw"
 
       - name: Prepare first-boot migration and verify HFS+
@@ -283,6 +340,10 @@ jobs:
           sudo python3 tools/migration-reset.py "$mnt"
           sudo python3 tools/launchd-restore.py "$mnt" \
             "$donor/System/Library/xpc/launchd.plist" com.apple.mobileassetd
+          if [ -n "$DARWIN_BYTES" ]; then
+            sudo bash .github/scripts/ios16-hardware-root.sh "$mnt" "$donor" \
+              "$RUNNER_TEMP/ios16-hardware" "$work"
+          fi
 
           # mkiosroot.sh already copied the pristine staged apps from this IPSW.
           staged="$mnt/private/var/staged_system_apps"
@@ -351,7 +412,7 @@ jobs:
           cp "$work/Firmware/all_flash/DeviceTree.d22ap.im4p" "$work/out/DeviceTree.d22ap.im4p"
           echo "assembled root: 16.7.16/20H392, OS and App cryptexes present"
 
-      - name: Pack and verify userdata.img
+      - name: Pack and verify the flash image
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/ios16-root"
@@ -359,9 +420,9 @@ jobs:
           out="$work/out"
           expected=$(awk 'NR==1{print $1}' "$work/root.sha256")
 
-          python3 tools/img2simg.py "$raw" "$out/userdata.img" --block 4096
+          python3 tools/img2simg.py "$raw" "$out/$ROOT_IMAGE_NAME" --block 4096
 
-          python3 - "$raw" "$out/userdata.img" "$expected" <<'PY'
+          python3 - "$raw" "$out/$ROOT_IMAGE_NAME" "$expected" <<'PY'
           import hashlib, os, struct, sys
 
           raw, sparse, want = sys.argv[1:4]
@@ -417,12 +478,12 @@ jobs:
           got = h.hexdigest()
           if got != want:
               raise SystemExit("expanded sha256 %s != raw %s" % (got, want))
-          print("userdata.img: %d blocks, %d chunks, expanded sha256 %s" % (total, chunks, got))
+          print("%s: %d blocks, %d chunks, expanded sha256 %s" % (os.path.basename(sparse), total, chunks, got))
           PY
 
       - uses: actions/upload-artifact@v7
         with:
-          path: "${{ runner.temp }}/ios16-root/out/userdata.img"
+          path: "${{ runner.temp }}/ios16-root/out/${{ env.ROOT_IMAGE_NAME }}"
           archive: false
           if-no-files-found: error
 
@@ -435,18 +496,29 @@ jobs:
   boot:
     name: Pack the original iOS 16 boot image
     runs-on: macos-15-intel
-    needs: [build, root]
+    needs: [build, hardware, root]
     if: >-
       always() &&
       (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.kernel_run != '')) &&
-      (needs.root.result == 'success' || (needs.root.result == 'skipped' && inputs.userdata_run != ''))
+      ((inputs.darwin_bytes != '' && needs.root.result == 'success' && needs.hardware.result == 'success') ||
+       (inputs.darwin_bytes == '' && (needs.root.result == 'success' ||
+        (needs.root.result == 'skipped' && inputs.userdata_run != ''))))
     timeout-minutes: 60
     env:
       UNIXNU_REPO: "https://github.com/Soneoylys/UniXNU-blueline"
       UNIXNU_SHA: "d4951ff90c00ad37cc6ba92c92354259f47360c1"
       STOCK_BOOT_SHA256: "5c1ce19e814e2f198baa877a7351306079272fe67e13404e31f3bab213bb506e"
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      BOOT_ARGS: "debug=0xc serial=3 cpus=8 keepsyms=1 rd=ufsroot0 ignition_level=1 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 launchd_unsecure_cache=1 blueui=0 bluesnd=0 bluebt=0 sweetfb_hz=30 sweetfb_noconsole=1"
+      DARWIN_BYTES: ${{ inputs.darwin_bytes }}
+      BOOT_ARGS: "debug=0xc serial=3 cpus=8 keepsyms=1 rd=ufsroot0 ignition_level=1 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 launchd_unsecure_cache=1"
+      HARDWARE_ARGS: >-
+        ufsroot=darwin blueui=1 sweetmetal=1
+        bluewifi=6 bluewifi_step=4 bluewifi_watch=0 bluesnd=4 bluebt=5 bluehaptic=2
+        bluetouch=1 bluetouchirq=1 bluekeys=1 bluebl=2 bluebatt=1 bluemax=2
+        bluethermal=0 bluelmh=0 bluecpu_dvfs=1 bluewdt=30 bluewdt_recovery=1
+        bluertc=2 sweetusb=2 bluecamdev=1 bluecamsvc=1 bluesns=2 sweetmotion=0x77
+        bluegnss=1 bluecell=1 bluepmem=1 sweettouchid=1 bluepasscode=0
+        sweetfb_hz=60 sweetfb_noconsole=1 bluepush=0
     steps:
       - uses: actions/checkout@v4
         with:
@@ -501,8 +573,7 @@ jobs:
           git -C "$work/unixnu" checkout -q FETCH_HEAD
 
           cd "$work"
-          python3 "$work/unixnu/scripts/fetch-blueline-factory.py" \
-            --out "$work/factory" "image-*.zip/boot.img"
+          python3 "$work/unixnu/scripts/fetch-blueline-factory.py" --out "$work/factory" 'image-*.zip/boot.img'
 
           stock="$work/factory/boot.img"
           test -s "$stock"
@@ -512,6 +583,12 @@ jobs:
             exit 1
           fi
           echo "stock boot sha256 $got"
+
+      - uses: actions/download-artifact@v4
+        if: inputs.darwin_bytes != ''
+        with:
+          name: ios16-hardware
+          path: "${{ runner.temp }}/ios16-hardware"
 
       - name: Package boot.img
         run: |
@@ -531,12 +608,37 @@ jobs:
           test -s "$stock"
 
           test "$(lipo -archs "$kernel")" = arm64
-          python3 tools/mkadt.py --ufs --cpus 8 --iphone "$dt" "$out/adt"
-          python3 tools/mkpayload.py "$kernel" "$out/adt" "$out/payload.bin" --cmdline "$BOOT_ARGS"
+          adt=(--ufs --cpus 8 --iphone "$dt")
+          if [ -n "$DARWIN_BYTES" ]; then
+            boot_args="$BOOT_ARGS $HARDWARE_ARGS"
+            fw="$RUNNER_TEMP/ios16-hardware/firmware"
+            adt+=(--gpu-fw "$fw/a630_gmu.bin" --gpu-sqe "$fw/a630_sqe.fw" --gpu-zap "$fw/a630_zap.mdt"
+                  --wlan-fw "$fw" --adsp-fw "$fw" --haptic-fw "$fw" --slpi-fw "$fw"
+                  --modem-fs "$fw/modem" --baseband --mesa)
+          else
+            boot_args="$BOOT_ARGS blueui=0 bluesnd=0 bluebt=0 sweetfb_hz=30 sweetfb_noconsole=1"
+          fi
+          python3 tools/mkadt.py "${adt[@]}" "$out/adt"
+          python3 tools/mkpayload.py "$kernel" "$out/adt" "$out/payload.bin" --cmdline "$boot_args"
+          echo "Packed boot args: $boot_args"
 
           bash p2-shim/build.sh "$out/payload.bin" "$stock"
           cp p2-shim/out/shim.img "$out/boot.img"
           test -s "$out/boot.img"
+          python3 - "$out/boot.img" "$boot_args" <<'PY'
+          import struct
+          import sys
+          import zlib
+
+          with open(sys.argv[1], 'rb') as boot:
+              header = boot.read(64)
+              size, = struct.unpack_from('<I', header, 8)
+              page, = struct.unpack_from('<I', header, 36)
+              boot.seek(page)
+              payload = zlib.decompress(boot.read(size), wbits=31)
+          if sys.argv[2].encode('ascii') + b'\0' not in payload:
+              raise SystemExit("boot.img does not contain the requested kernel arguments")
+          PY
 
           python3 - "$out/boot.img" "$stock" <<'PY'
           import os, struct, sys

@@ -1,0 +1,117 @@
+name: iOS 16 Blueline hardware inputs
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  hardware:
+    name: Stage Blueline firmware and build iOS 16 drivers
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      FACTORY_TOOLS_SHA: d4951ff90c00ad37cc6ba92c92354259f47360c1
+      UNIXNU_SHA: 2fb08828e6dcc0d1a5ac95dae74bc5cea7f61a7e
+      M2V_SHA: 46e7cc96a284150bdf19b4a6a7890b0a8bc0ef71
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Extract the pinned stock Pixel 3 firmware
+        run: |
+          set -euo pipefail
+          brew install sevenzip e2fsprogs rustup
+          work="$RUNNER_TEMP/ios16-hardware"
+          mkdir -p "$work"
+          git init -q "$work/unixnu"
+          git -C "$work/unixnu" fetch -q --depth 1 https://github.com/Soneoylys/UniXNU-blueline "$FACTORY_TOOLS_SHA"
+          git -C "$work/unixnu" checkout -q --detach FETCH_HEAD
+          python3 "$work/unixnu/scripts/fetch-blueline-factory.py" --out "$work/factory" 'image-*.zip/vendor.img'
+          bash .github/scripts/ios16-boot-firmware.sh "$work"
+      - name: Fetch the upstream graphics sources
+        run: |
+          uni=work/ref/UniXNU
+          git init -q "$uni"
+          git -C "$uni" fetch -q --depth 1 https://github.com/UniXNU/UniXNU.git "$UNIXNU_SHA"
+          git -C "$uni" checkout -q --detach FETCH_HEAD
+          git -C "$uni" submodule update --init --depth 1 drivers/AdrenoMetal drivers/Adreno740 kits/AdrenoPM4
+          translator="$uni/.cache/gpu-reference/metal2vulkan"
+          git init -q "$translator"
+          git -C "$translator" fetch -q --depth 1 https://github.com/UniXNU/metal2vulkan.git "$M2V_SHA"
+          git -C "$translator" checkout -q --detach FETCH_HEAD
+      - name: Install the Intel host tools for the arm64 build
+        run: |
+          # LLVM 21 and glslang have no Intel Sequoia Homebrew bottles.
+          mamba="$RUNNER_TEMP/micromamba"
+          curl --fail --silent --show-error --location --retry 3 --output "$mamba" \
+            https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-osx-64
+          echo "8421462a1ef1df9f7acd114f9e2a24c1332ce4f4e29f44465b4acb44e2755172  $mamba" | shasum -a 256 -c -
+          chmod +x "$mamba"
+          tools="$RUNNER_TEMP/graphics-toolchain"
+          "$mamba" --no-rc create --yes --root-prefix "$RUNNER_TEMP/mamba-root" --prefix "$tools" \
+            --override-channels --channel https://conda.anaconda.org/conda-forge \
+            bison=3.8.2=hd7636e7_0 glslang=16.6.0=he9b0248_0 llvm-tools-21=21.1.8=hcb0ae90_2
+          "$tools/bin/llvm-as-21" --version
+          rustup toolchain install 1.98.0 --profile minimal --target aarch64-apple-ios
+      - name: Build Mesa on the Blueline GPU ABI
+        run: |
+          # Use Apple's flex 2.6.4 as on the upstream build host. Newer flex
+          # generates POSIX-only feature macros that hide Darwin declarations.
+          path="$RUNNER_TEMP/mesa-tools"
+          mkdir -p "$path"
+          ln -s /usr/bin/flex "$path/flex"
+          if ! PATH="$path:$RUNNER_TEMP/graphics-toolchain/bin:$PATH" VK=1 PYTHON="$(command -v python3)" gpu/mesa-ios/build-mesa-ios.sh; then
+            for log in gpu/mesa-ios/build/meson-setup-*.log; do
+              if [ -f "$log" ]; then tail -50 "$log"; fi
+            done
+            exit 1
+          fi
+      - name: Build the iOS OpenGL ES shims
+        run: bash gpu/eagl-ios/build.sh
+      - name: Build the Metal plugin and frontend
+        run: |
+          path="$RUNNER_TEMP/metal-tools"
+          mkdir -p "$path"
+          ln -s "$RUNNER_TEMP/graphics-toolchain/bin/llvm-as-21" "$path/llvm-as"
+          PATH="$path:$PATH" gpu/metal/build-metal.sh
+          for binary in gpu/mesa-ios/out/bluegl.dylib gpu/mesa-ios/out/bluevk.dylib \
+                        gpu/metal/out/bluemetal.dylib gpu/metal/out/BlueMetal.bundle/BlueMetal; do
+            test "$(lipo -archs "$binary")" = arm64
+          done
+      - name: Build the upstream iOS driver binaries
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/ios16-hardware"
+          out="$work/out"
+          mkdir -p "$out/binaries"
+          bash audio/redwood-hal/build.sh
+          bash tools/bt/build.sh
+          bash tools/camera/bluecam/build.sh
+          bash tools/sensors/build.sh
+          bash tools/fpc/build.sh
+          bash tools/qsee/build.sh
+          cp -R audio/redwood-hal/out/RedwoodAudio.driver gpu/metal/out/BlueMetal.bundle "$out/binaries/"
+          cp gpu/mesa-ios/out/bluegl.dylib gpu/mesa-ios/out/bluevk.dylib \
+            gpu/eagl-ios/out/blueeagl.dylib gpu/eagl-ios/out/blueeagl-gl.dylib \
+            gpu/metal/out/bluemetal.dylib tools/bt/out/btup tools/bt/out/bluetool \
+            tools/camera/bluecam/out/H13ISP.mediacapture tools/sensors/out/fastrpcd tools/sensors/out/sensd \
+            tools/fpc/out/sweetfpcd tools/fpc/out/fpcd_start tools/qsee/out/qseeprobe "$out/binaries/"
+          for binary in "$out/binaries/"*.dylib "$out/binaries/"*.mediacapture \
+            "$out/binaries/"{btup,bluetool,fastrpcd,sensd,sweetfpcd,fpcd_start,qseeprobe} \
+            "$out/binaries/RedwoodAudio.driver/RedwoodAudio"; do
+            test "$(lipo -archs "$binary")" = arm64
+            codesign --verify "$binary"
+          done
+      - name: Prepare the iPhone 8 biometric driver
+        run: |
+          work="$RUNNER_TEMP/ios16-hardware"
+          bash .github/scripts/ios16-touchid-donor.sh "$work/touchid" "$work/out/binaries/libBKDM1.dylib"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios16-hardware
+          path: "${{ runner.temp }}/ios16-hardware/out/"
+          if-no-files-found: error
