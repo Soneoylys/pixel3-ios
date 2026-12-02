@@ -12,7 +12,7 @@ on:
         description: RELEASE / DEVELOPMENT / DEBUG
         default: DEVELOPMENT
   push:
-    branches: [master]
+    branches: [master, compare/ios16-upstream]
     paths:
       - "xnu/**"
       - ".github/workflows/xnu.yml"
@@ -48,8 +48,7 @@ env:
 
 jobs:
   build:
-    # macos-14 still ships Xcode 15.x, whose iig matches xnu-8796's IORPC ABI
-    runs-on: macos-14
+    runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -102,7 +101,8 @@ jobs:
           # build.sh only checks that xcodes exists (Xcode is preinstalled)
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
           sudo chmod +x /usr/local/bin/xcodes
-          XC=$(ls -d /Applications/Xcode_*.app | sort -V | head -1)
+          XC=/Applications/Xcode_16.4.app
+          test -d "$XC/Contents/Developer"
           echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
           sudo xcode-select -s "$XC"
           xcodebuild -version
@@ -130,7 +130,6 @@ jobs:
           ls -la out
 
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
           name: xnu-kernel
           path: out/
