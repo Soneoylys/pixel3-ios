@@ -1,7 +1,7 @@
 pixel3 0294: the SLPI (sensor low-power island): PAS boot, GLINK dsps edge, QRTR + pd-mapper,
 /dev/blueline-qrtr (ios-redfin 0956 ABI) and /dev/blueline-fastrpc (0950 ABI, physical buffers from a 4 MiB heap
-hyp-assigned to HLOS/MSS/SSC/ADSP as Linux sdm845 fastrpc); boot-arg bluesns=1|2; kern.blue_slpi,
-kern.blue_slpi_services, kern.blue_socinfo.
+hyp-assigned to HLOS/MSS/SSC/ADSP as Linux sdm845 fastrpc); boot-arg bluesns=1|2; kern.blue_slpi (with the
+last crash reason), kern.blue_slpi_services, kern.blue_socinfo.
 
 diff -ruN a/bsd/conf/files b/bsd/conf/files
 --- a/bsd/conf/files	2026-12-02 22:28:44
@@ -68,8 +68,8 @@ diff -ruN a/bsd/dev/blueline_pmem.c b/bsd/dev/blueline_pmem.c
  				pm_alloc[i].va = 0;
 diff -ruN a/bsd/dev/blueline_slpi.c b/bsd/dev/blueline_slpi.c
 --- a/bsd/dev/blueline_slpi.c	1970-01-01 10:00:00
-+++ b/bsd/dev/blueline_slpi.c	2026-12-02 22:51:24
-@@ -0,0 +1,2137 @@
++++ b/bsd/dev/blueline_slpi.c	2026-12-02 23:14:35
+@@ -0,0 +1,2169 @@
 +/*
 + * Pixel 3 (blueline): the SLPI, the sensor low-power island (patch 0294). Off unless bluesns=N.
 + *
@@ -413,6 +413,8 @@ diff -ruN a/bsd/dev/blueline_slpi.c b/bsd/dev/blueline_slpi.c
 +	return false;
 +}
 +
++static char sl_crash[161];	/* the last crash reason, for kern.blue_slpi */
++
 +static void
 +crash_reason(void)
 +{
@@ -428,7 +430,8 @@ diff -ruN a/bsd/dev/blueline_slpi.c b/bsd/dev/blueline_slpi.c
 +		msg[i] = (c >= 32 && c < 127) ? c : '.';
 +	}
 +	msg[n] = 0;
-+	printf("BLUE SNS: slpi crash reason (smem 424): \"%s\"\n", off ? msg : "(absent)");
++	strlcpy(sl_crash, off ? msg : "(absent)", sizeof(sl_crash));
++	printf("BLUE SNS: slpi crash reason (smem 424): \"%s\"\n", sl_crash);
 +}
 +
 +/* Copy (or zero, past filesz) [pa, pa + memsz) of the carve-out through write-combined windows. */
@@ -674,7 +677,7 @@ diff -ruN a/bsd/dev/blueline_slpi.c b/bsd/dev/blueline_slpi.c
 +static LCK_MTX_DECLARE(gl_lock, &sns_grp);
 +static struct {
 +	vm_offset_t desc, tx, rx;
-+	uint32_t tx_len, rx_len, next_iid, unknown, other_open;
++	uint32_t tx_len, rx_len, next_iid, unknown, other_open, tx_waits, tx_drops, read_notifs;
 +	bool version_done, up;
 +	thread_t thread;
 +} gl;
@@ -750,13 +753,32 @@ diff -ruN a/bsd/dev/blueline_slpi.c b/bsd/dev/blueline_slpi.c
 +	if (len) {
 +		memcpy(gl_txbuf + 8, data, len);
 +	}
-+	uint32_t head = rd(GL_TX_HEAD), tail = rd(GL_TX_TAIL);
-+	if (head >= gl.tx_len || tail >= gl.tx_len) {
-+		return -1;
-+	}
-+	uint32_t avail = tail <= head ? gl.tx_len - head + tail : tail - head;
-+	if (avail < padded + 16) {
-+		return -1;
++	/*
++	 * qcom_glink_tx waits for room; sl3-sl5 dropped what did not fit, and every lost RX_DONE_REUSE took one of
++	 * the SLPI's intents for good (it stopped sending, CHRE died 9 s later). Wait up to 1 s (the SLPI reads on
++	 * its own; the doorbell tells it there is something).
++	 */
++	uint32_t head = 0, tail = 0, avail = 0;
++	uint64_t end = 0;
++	for (;;) {
++		head = rd(GL_TX_HEAD), tail = rd(GL_TX_TAIL);
++		if (head >= gl.tx_len || tail >= gl.tx_len) {
++			return -1;
++		}
++		avail = tail <= head ? gl.tx_len - head + tail : tail - head;
++		if (avail >= padded + 16) {
++			break;
++		}
++		if (!end) {
++			end = mach_absolute_time() + ms_abs(1000);
++			gl.tx_waits++;
++			kick(IPC_SLPI_GLINK);
++		} else if (mach_absolute_time() > end) {
++			gl.tx_drops++;
++			printf("BLUE SNS: glink: TX FIFO full for 1 s: command %u (%u bytes) dropped\n", cmd, padded);
++			return -1;
++		}
++		delay(50);
 +	}
 +	for (uint32_t i = 0; i < padded; i += 4) {
 +		uint32_t w;
@@ -1035,8 +1057,11 @@ diff -ruN a/bsd/dev/blueline_slpi.c b/bsd/dev/blueline_slpi.c
 +		break;
 +	}
 +	case G_READ_NOTIF:
++		/* qcom_glink_rx_data: advance past it first, then the doorbell (it re-reads our tail on the kick) */
++		gl.read_notifs++;
++		gl_rx_advance(adv);
 +		kick(IPC_SLPI_GLINK);
-+		break;
++		return true;
 +	case G_SIGNALS:
 +		printf("BLUE SNS: glink: < SIGNALS lcid %u %#x\n", p1, p2);
 +		break;
@@ -2079,13 +2104,20 @@ diff -ruN a/bsd/dev/blueline_slpi.c b/bsd/dev/blueline_slpi.c
 +sysctl_blue_slpi SYSCTL_HANDLER_ARGS
 +{
 +#pragma unused(oidp, arg1, arg2)
-+	char text[256];
++	char text[448];
 +	uint32_t v = 0;
 +	bool in = sl.smem && sl.pa_off && smp2p_in(&v);
-+	snprintf(text, sizeof(text), "%s smp2p=%s%#x qrtr=%s peer=%u datagrams=%u pdm=%u fastrpc=%s sent=%u answers=%u irqs=%u",
++	int k = snprintf(text, sizeof(text), "%s smp2p=%s%#x qrtr=%s peer=%u datagrams=%u pdm=%u fastrpc=%s sent=%u answers=%u irqs=%u",
 +	    sl_state_name[sl.state], in ? "" : "-", v, gch[CH_QRTR].open_acked ? "open" : "closed", qrtr_peer, qrtr_datagrams,
 +	    pdm_requests, gch[CH_FASTRPC].open_acked && gch[CH_FASTRPC].remote_open ? "open" : "closed", frpc.sent,
 +	    frpc.answers, gl_irqs);
++	if (k > 0 && (size_t)k < sizeof(text)) {
++		k += snprintf(text + k, sizeof(text) - (size_t)k, " glink_tx_waits=%u drops=%u read_notifs=%u tx_fails=%u/%u",
++		    gl.tx_waits, gl.tx_drops, gl.read_notifs, gch[CH_QRTR].tx_fails, gch[CH_FASTRPC].tx_fails);
++	}
++	if (sl_crash[0] && k > 0 && (size_t)k < sizeof(text)) {
++		snprintf(text + k, sizeof(text) - (size_t)k, " crash=\"%s\"", sl_crash);
++	}
 +	return SYSCTL_OUT(req, text, strlen(text) + 1);
 +}
 +SYSCTL_PROC(_kern, OID_AUTO, blue_slpi, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,

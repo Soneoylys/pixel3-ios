@@ -2253,4 +2253,11 @@ Firmware: `slpi.mdt` + 24 segments from the vendor image (`work/fw/slpi`, ADT no
   helper"). ios-redfin saw the same on the Pixel 5: CHRE's SEE helper gives up if its sensors are not published
   within seconds; its fastrpcd lists the needed sensors first. Our ranking still had the Pixel 5 parts; now
   sx932x, tmd2725, bmi160, lis2mdl, bmp380 (board `b1_`/`b1c1_` first), then `sns_*`.
+- sl4 (Pixel 3 ranking, registry from userdata): the same fatal after 10 s. sl5 (`sensd --list` in the window):
+  SEE 400 answers, but no accel/gyro/light/prox/mag/pressure published; same fatal. In all three runs the SLPI
+  stops sending FastRPC requests part way through the registry (1000, 208, 706 calls), then dies ~9 s later.
+  Two GLINK bugs found: (1) a full TX FIFO dropped the command, and the callers ignore it: each lost
+  RX_DONE_REUSE costs the SLPI one intent for good; qcom_glink_tx waits for room. (2) READ_NOTIF rang the
+  doorbell before advancing our RX tail. Now: wait up to 1 s for room, advance then kick; counters in
+  `kern.blue_slpi` (glink_tx_waits, drops, read_notifs). sl6 tests it.
 
